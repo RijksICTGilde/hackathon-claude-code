@@ -101,11 +101,11 @@ RUN NPM_VERSION=11.21.3 && \
 # (opent automatisch een PR zodra er een nieuwere release op dandavison/delta is).
 # Dit pakket komt met `dpkg -i` binnen, niet uit apt: de wekelijkse verversing
 # van de apt-laag kan het dus niet bewegen en laat het buiten de weging.
-RUN DELTA_VERSION=0.22.0 && \
+RUN DELTA_VERSION=0.23.0 && \
     ARCH=$(dpkg --print-architecture) && \
     case "$ARCH" in \
-      amd64) SHA=109eac8927a80a7801e025901dcee8d56aa50a8de1805a111d98b5d6dbe5d647 ;; \
-      arm64) SHA=968964e9eb8a2e0b83b3aa27e29ce2ce61ace9ab51d4c37726f73d5559153fa2 ;; \
+      amd64) SHA=ad34d2e79d11c4f4e89e2546d206b47c8eaac99c23ce0904ad528c84ae2b40cc ;; \
+      arm64) SHA=6db982b99bbd726260944dc7b1905213eb3ceb8909e6d05447d5f4220297b82b ;; \
       *) echo "FOUT: git-delta niet beschikbaar voor architectuur '$ARCH'" >&2; exit 1 ;; \
     esac && \
     curl -fsSL "https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/git-delta_${DELTA_VERSION}_${ARCH}.deb" -o /tmp/git-delta.deb && \
