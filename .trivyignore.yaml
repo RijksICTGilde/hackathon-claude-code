@@ -99,17 +99,6 @@ vulnerabilities:
     expired_at: 2026-12-31
     statement: golang.org/x/net 0.56.0 in kubectl — ToASCII en ToUnicode van x/net/idna accepteren Punycode-labels die naar pure ASCII decoderen; misbruik vraagt een programma dat een rechtencheck op de ASCII-naam doet en de naam daarna naar Unicode omzet. kubectl linkt alleen ToASCII (via de Host-header van de HTTP/2-transport), niet ToUnicode, en autoriseert niet op hostnaam. Fix in 0.57.0, nog in geen kubectl 1.36-release.
 
-  # functl wordt vanaf de bron gebouwd, met de go.mod van upstream (alleen bij
-  # INSTALL_FUNDAMENT=true), en gescand door build-variants. Zelf modules bumpen zou de
-  # build laten afwijken van de gepinde, op hash gecontroleerde upstream-module.
-  # check-upstream.yml opent een PR bij een nieuwe functl-commit; haal de regel
-  # dan weg als die commit de module bumpt.
-  - id: CVE-2026-78661
-    paths:
-      - "usr/local/bin/functl"
-    expired_at: 2026-12-31
-    statement: golang.org/x/net 0.60.0 in functl — DoS via HTML-invoer in de parser van x/net/html. Dat pakket is niet in functl gelinkt; de kwetsbare code is onbereikbaar. Fix in 0.62.0; Fundament main zit nog op 0.60.0.
-
   # De regels hieronder zitten in tar 7.5.22, dat npm bundelt (direct en via
   # pacote, node-gyp en libnpmdiff). De fixes staan alleen in tar 8, met een
   # nieuwe API; npm 11 en 12 zitten nog op tar 7 (npm/cli#10404). tar 8 in een
