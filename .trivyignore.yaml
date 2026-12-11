@@ -243,3 +243,14 @@ vulnerabilities:
       - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
     expired_at: 2027-01-31
     statement: tar 7.5.22 in npm — UnpackSync rondt een sync-stream-extractie niet af na een falende entry (DoS). Fix in tar 8.0.0.
+
+  # jdtls wordt als officiële release-tarball geïnstalleerd (bij INSTALL_JVM=true
+  # en INSTALL_ANTHROPIC_PLUGINS=true) en bundelt zijn eigen jars. Een jar
+  # vervangen zou de op SHA gepinde tarball verlaten. check-upstream.yml opent
+  # een PR bij een nieuwe jdtls-milestone; haal de regel dan weg als die
+  # milestone de jar bumpt. Het pad bindt de regel aan die ene jar.
+  - id: CVE-2026-102554
+    paths:
+      - "opt/jdtls/plugins/com.google.guava_33.7.1.jre.jar"
+    expired_at: 2027-02-28
+    statement: Guava 33.7.1 in jdtls — DoS (OutOfMemoryError) bij het deserialiseren van een vervalste Java-serialisatiestroom. jdtls ontvangt alleen JSON-RPC over stdio van Claude Code en deserialiseert geen Java-objecten van buiten; de kwetsbare code is niet bereikbaar met invoer van een aanvaller. Fix in 33.7.2, nog in geen jdtls-milestone.
