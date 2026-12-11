@@ -516,10 +516,10 @@ RUN case "$INSTALL_FUNDAMENT" in \
             curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl" -o /tmp/kubectl && \
             echo "$KUBECTL_SHA  /tmp/kubectl" | sha256sum -c - && \
             install -m 0755 /tmp/kubectl /usr/local/bin/kubectl && \
-            HELM_VERSION=v4.3.2 && \
+            HELM_VERSION=v4.3.3 && \
             case "$ARCH" in \
-              amd64) HELM_SHA=d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983 ;; \
-              arm64) HELM_SHA=df31cb61680ef728f82c770e5280dd565617bee6b039d37e85c677288be4bbb0 ;; \
+              amd64) HELM_SHA=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656 ;; \
+              arm64) HELM_SHA=4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637 ;; \
               *) echo "FOUT: helm niet beschikbaar voor architectuur '$ARCH'" >&2; exit 1 ;; \
             esac && \
             curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-${ARCH}.tar.gz" -o /tmp/helm.tar.gz && \
