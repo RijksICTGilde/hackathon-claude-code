@@ -123,9 +123,9 @@ RUN DELTA_VERSION=0.23.0 && \
 # Versie, build en SHA worden wekelijks gemonitord door
 # .github/workflows/check-upstream.yml (jdtls-version).
 RUN if [ "$INSTALL_JVM" = "true" ] && [ "$INSTALL_ANTHROPIC_PLUGINS" = "true" ]; then \
-      JDTLS_VERSION=1.63.0 && \
-      JDTLS_BUILD=202610191322 && \
-      JDTLS_SHA256=b1f2abe0b3cccb462cf64fb4a5587c7d09df60cf8be7748b152cbd89d018bdc4 && \
+      JDTLS_VERSION=1.64.0 && \
+      JDTLS_BUILD=202612071418 && \
+      JDTLS_SHA256=3621cbc4649c676873676bfde8bcf07bf3ed08da19e04bd98ab8aff5debdf6fd && \
       curl -fsSL "https://download.eclipse.org/jdtls/milestones/${JDTLS_VERSION}/jdt-language-server-${JDTLS_VERSION}-${JDTLS_BUILD}.tar.gz" -o /tmp/jdtls.tar.gz && \
       echo "${JDTLS_SHA256}  /tmp/jdtls.tar.gz" | sha256sum -c - && \
       mkdir -p /opt/jdtls && \
