@@ -471,11 +471,11 @@ ARG INSTALL_FUNDAMENT=false
 # Symlinks in /usr/local/bin in plaats van een ENV PATH: een non-interactieve
 # SSH-sessie erft de Docker-ENV niet.
 RUN case "$INSTALL_FUNDAMENT" in \
-      true) GO_VERSION=1.27.4 && \
+      true) GO_VERSION=1.27.5 && \
             ARCH=$(dpkg --print-architecture) && \
             case "$ARCH" in \
-              amd64) GO_SHA=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 ;; \
-              arm64) GO_SHA=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92 ;; \
+              amd64) GO_SHA=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91 ;; \
+              arm64) GO_SHA=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb ;; \
               *) echo "FOUT: Go niet beschikbaar voor architectuur '$ARCH'" >&2; exit 1 ;; \
             esac && \
             FUNCTL_VERSION=v0.0.0-20261207144326-2d0704d7abb6 && \
