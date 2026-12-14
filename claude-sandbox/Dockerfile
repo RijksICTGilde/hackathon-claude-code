@@ -532,10 +532,10 @@ RUN case "$INSTALL_FUNDAMENT" in \
 # van beide jobs wijzigt: bij aangrenzende regels conflicteren hun auto-PR's.
 RUN case "$INSTALL_FUNDAMENT" in \
       true) ARCH=$(dpkg --print-architecture) && \
-            KUBECTL_VERSION=v1.36.7 && \
+            KUBECTL_VERSION=v1.36.8 && \
             case "$ARCH" in \
-              amd64) KUBECTL_SHA=b08f96b43904747897fe569b3c51056b00ddfc67847f6db1bf9fe0c9583a2d26 ;; \
-              arm64) KUBECTL_SHA=4e83edb4cc75beae9dc7cfb42be71899d5397a7b6a2384fbe1ae163d4f544aaf ;; \
+              amd64) KUBECTL_SHA=ce77dd448bc306a1dee7b5913fa805b2dd1d6039340b8032b17be1b1c0c79f4d ;; \
+              arm64) KUBECTL_SHA=3ad73beb978d0457a1f5368c79dd8bbc0b2205bce24ed74c7a14c305bb7b7beb ;; \
               *) echo "FOUT: kubectl niet beschikbaar voor architectuur '$ARCH'" >&2; exit 1 ;; \
             esac && \
             curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl" -o /tmp/kubectl && \
