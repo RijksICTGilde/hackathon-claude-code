@@ -93,7 +93,7 @@ jobs:
 
       - name: Open auto-PR if upstream changed
         if: steps.compare.outputs.changed == 'true'
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           branch: deps/script-${{ matrix.name }}
           delete-branch: true
@@ -185,22 +185,94 @@ jobs:
           "${GITHUB_WORKSPACE}/.github/scripts/vervang-pin.sh" Dockerfile "NODE_VERSION=$current" "NODE_VERSION=$latest" 1
           "${GITHUB_WORKSPACE}/.github/scripts/vervang-pin.sh" Dockerfile "$current_amd64" "$sha_amd64" 1
           "${GITHUB_WORKSPACE}/.github/scripts/vervang-pin.sh" Dockerfile "$current_arm64" "$sha_arm64" 1
-          # README tools-tabel verwijst naar 'Node.js 24 LTS' — als de major-versie
-          # verandert, log dat zodat de PR-reviewer de tabel kan bijwerken.
+          # De README tools-tabel noemt de major-versie ('Node.js <major> LTS'); bij een
+          # major-bump gaat die mee in dezelfde PR. vervang-pin.sh weigert spaties,
+          # dus hier een eigen telling vóór en na. Beide majors zijn hierboven al
+          # als cijfers gevalideerd.
           old_major=$(echo "$current" | sed -E 's/^v([0-9]+)\..*$/\1/')
           new_major=$(echo "$latest"  | sed -E 's/^v([0-9]+)\..*$/\1/')
+          if [ "$old_major" != "$new_major" ]; then
+            oud="Node.js ${old_major} LTS"
+            nieuw="Node.js ${new_major} LTS"
+            if [ "$(grep -oF -- "$oud" README.md | wc -l)" -ne 1 ]; then
+              echo "FOUT: verwacht precies één '$oud' in README.md" >&2
+              exit 1
+            fi
+            sed -i "s|Node\.js ${old_major} LTS|${nieuw}|" README.md
+            if grep -qF -- "$oud" README.md || [ "$(grep -oF -- "$nieuw" README.md | wc -l)" -ne 1 ]; then
+              echo "FOUT: README.md bevat na de vervanging niet precies één '$nieuw'" >&2
+              exit 1
+            fi
+            echo "README.md: $oud -> $nieuw (1×)"
+          fi
           {
             echo "changed=true"
             echo "amd64=$sha_amd64"
             echo "arm64=$sha_arm64"
+            echo "current_amd64=$current_amd64"
+            echo "current_arm64=$current_arm64"
             echo "major_change=$([ "$old_major" != "$new_major" ] && echo true || echo false)"
             echo "old_major=$old_major"
             echo "new_major=$new_major"
           } >> "$GITHUB_OUTPUT"
 
+      # Een nieuwe release kan een gedeelde library vereisen die niet in de
+      # slim-base zit; de build faalt dan pas op `node --version`. Deze stap
+      # vergelijkt de NEEDED-entries van de huidige en de nieuwe binary per
+      # architectuur en zet een nieuw vereiste library in de PR-beschrijving.
+      - name: Compare shared-library dependencies
+        id: libs
+        if: steps.compare.outputs.changed == 'true'
+        env:
+          CURRENT: ${{ steps.compare.outputs.current }}
+          LATEST: ${{ steps.compare.outputs.latest }}
+          CURRENT_X64: ${{ steps.compare.outputs.current_amd64 }}
+          CURRENT_ARM64: ${{ steps.compare.outputs.current_arm64 }}
+          LATEST_X64: ${{ steps.compare.outputs.amd64 }}
+          LATEST_ARM64: ${{ steps.compare.outputs.arm64 }}
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          needed() { # versie arch sha -> gesorteerde NEEDED-sonames op stdout
+            local v="$1" a="$2" sha="$3" t="${tmp}/node-$1-linux-$2.tar.xz"
+            curl -fsSL "https://nodejs.org/dist/${v}/node-${v}-linux-${a}.tar.xz" -o "$t"
+            echo "${sha}  ${t}" | sha256sum -c --quiet -
+            tar -xJf "$t" -C "$tmp" "node-${v}-linux-${a}/bin/node"
+            readelf -d "${tmp}/node-${v}-linux-${a}/bin/node" \
+              | sed -nE 's/.*\(NEEDED\).*\[(.+)\]$/\1/p' | sort -u
+          }
+          nieuwe_libs=""
+          for arch in x64 arm64; do
+            case "$arch" in
+              x64)   oud_sha="$CURRENT_X64";   nieuw_sha="$LATEST_X64" ;;
+              arm64) oud_sha="$CURRENT_ARM64"; nieuw_sha="$LATEST_ARM64" ;;
+            esac
+            needed "$CURRENT" "$arch" "$oud_sha" > "${tmp}/oud-${arch}.txt"
+            needed "$LATEST" "$arch" "$nieuw_sha" > "${tmp}/nieuw-${arch}.txt"
+            # Elke Node-binary linkt tegen libc; ontbreekt die, dan heeft het
+            # uitlezen gefaald en zou een lege lijst als "niets nieuws" lezen.
+            for lijst in "${tmp}/oud-${arch}.txt" "${tmp}/nieuw-${arch}.txt"; do
+              if ! grep -qx 'libc.so.6' "$lijst"; then
+                echo "FOUT: geen libc.so.6 in de NEEDED-lijst van $(basename "$lijst" .txt) (${arch})" >&2
+                exit 1
+              fi
+            done
+            while read -r soname; do
+              # De soname komt uit een gedownloade binary en belandt in de PR-tekst.
+              if ! [[ "$soname" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+                echo "FOUT: onverwachte soname '${soname}' in node ${LATEST} (${arch})" >&2
+                exit 1
+              fi
+              nieuwe_libs="${nieuwe_libs:+${nieuwe_libs}, }\`${soname}\` (${arch})"
+            done < <(comm -13 "${tmp}/oud-${arch}.txt" "${tmp}/nieuw-${arch}.txt")
+          done
+          echo "nieuwe libraries: ${nieuwe_libs:-geen}"
+          echo "nieuwe_libs=${nieuwe_libs}" >> "$GITHUB_OUTPUT"
+          rm -rf "$tmp"
+
       - name: Open auto-PR if Node.js LTS changed
         if: steps.compare.outputs.changed == 'true'
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           branch: deps/node
           delete-branch: true
@@ -215,7 +287,9 @@ jobs:
             - **SHA amd64:** `${{ steps.compare.outputs.amd64 }}`
             - **SHA arm64:** `${{ steps.compare.outputs.arm64 }}`
 
-            ${{ steps.compare.outputs.major_change == 'true' && format('**Let op:** major-versie wijzigt van {0} naar {1}. Werk de README tools-tabel bij (`Node.js {0} LTS` → `Node.js {1} LTS`).', steps.compare.outputs.old_major, steps.compare.outputs.new_major) || '' }}
+            ${{ steps.compare.outputs.major_change == 'true' && format('**Let op:** major-versie wijzigt van {0} naar {1}. De README tools-tabel is meegenomen (`Node.js {0} LTS` → `Node.js {1} LTS`).', steps.compare.outputs.old_major, steps.compare.outputs.new_major) || '' }}
+
+            ${{ steps.libs.outputs.nieuwe_libs != '' && format('**Let op:** de nieuwe binary vereist gedeelde libraries die de huidige niet nodig heeft: {0}. Voeg het bijbehorende Debian-pakket toe aan de apt-laag van de Dockerfile en de README tools-tabel; zonder dat pakket faalt de build op `node --version`.', steps.libs.outputs.nieuwe_libs) || '' }}
 
             Verifieer lokaal met `docker compose build --no-cache` voor je merget.
 
@@ -276,7 +350,7 @@ jobs:
 
       - name: Open auto-PR if npm changed
         if: steps.compare.outputs.changed == 'true'
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           branch: deps/npm
           delete-branch: true
@@ -292,6 +366,7 @@ jobs:
             npm bundelt zijn eigen dependencies (`tar`, `undici`, `brace-expansion`,
             `ip-address`). Loop bij het reviewen `.trivyignore.yaml` na: staat er een
             suppressie voor een module die deze release bumpt, haal die dan weg.
+            `build-variants` faalt zolang de suppressie blijft staan.
 
             Verifieer lokaal met `docker compose build --no-cache` voor je merget.
 
@@ -386,7 +461,7 @@ jobs:
 
       - name: Open auto-PR if delta changed
         if: steps.compare.outputs.changed == 'true'
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           branch: deps/delta
           delete-branch: true
@@ -486,7 +561,7 @@ jobs:
 
       - name: Open auto-PR if rtk changed
         if: steps.compare.outputs.changed == 'true'
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           branch: deps/rtk
           delete-branch: true
@@ -505,6 +580,435 @@ jobs:
             Bekijk de diff van `vendor/install-scripts/rtk.sh`: dat script draait tijdens
             de image-build. Verifieer daarna lokaal met `docker compose build --no-cache`
             voor je merget.
+
+  # Job 2d: Go — versie en beide architectuur-SHAs, uit de officiële feed van
+  # go.dev. Bij een nieuwe minor verschuift de vermelding in de README mee.
+  go-version:
+    name: go-version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Determine latest stable Go release and compare
+        id: compare
+        run: |
+          set -euo pipefail
+          # Eén keer ophalen: versie en checksums komen zo uit dezelfde feed.
+          if ! feed=$(curl -fsSL 'https://go.dev/dl/?mode=json'); then
+            echo "FOUT: kon de Go-feed van go.dev niet ophalen" >&2
+            exit 1
+          fi
+          # Numeriek sorteren: de volgorde van de feed is geen contract. Een
+          # misvormd versiedeel telt als -1 in plaats van jq te laten falen; is
+          # zo'n versie de hoogste, dan weigert de vormtoets hieronder hem.
+          if ! latest=$(jq -r '[.[] | select(.stable == true) | .version | strings]
+                | sort_by(ltrimstr("go") | split(".") | map(tonumber? // -1))
+                | last // empty' <<<"$feed"); then
+            echo "FOUT: de Go-feed is geen leesbare JSON-lijst van releases" >&2
+            exit 1
+          fi
+          if [ -z "$latest" ]; then
+            echo "FOUT: kon laatste stabiele Go-versie niet bepalen" >&2
+            exit 1
+          fi
+          # De versie komt van buiten en belandt in curl- en sed-argumenten;
+          # een `case`-patroon zou hier alles achter een spatie doorlaten.
+          if ! [[ "$latest" =~ ^go[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "FOUT: onverwachte Go-versie '$latest' (verwacht: goX.Y.Z)" >&2
+            exit 1
+          fi
+          latest=${latest#go}
+          current=$(grep -oE 'GO_VERSION=[0-9]+\.[0-9]+\.[0-9]+' Dockerfile | head -1 | cut -d= -f2 || true)
+          if [ -z "$current" ]; then
+            echo "FOUT: kon huidige GO_VERSION niet uit Dockerfile lezen" >&2
+            exit 1
+          fi
+          # Precies één pin verwachten; zie de toelichting bij node-version.
+          if [ "$(grep -oE 'GO_VERSION=' Dockerfile | wc -l)" -ne 1 ]; then
+            echo "FOUT: verwacht precies één GO_VERSION-pin in de Dockerfile" >&2
+            exit 1
+          fi
+          # Ook bij gelijke versie: een verdwenen SHA-pin hoort niet pas bij de
+          # volgende release op te vallen. Eigen namen (GO_SHA), zodat de
+          # telling van de delta-job er niet over struikelt.
+          for arch in amd64 arm64; do
+            if [ "$(grep -oP "${arch}\\)\\s*GO_SHA=[a-f0-9]{64}" Dockerfile | wc -l)" -ne 1 ]; then
+              echo "FOUT: verwacht precies één ${arch}-SHA-pin voor Go in de Dockerfile" >&2
+              exit 1
+            fi
+          done
+          {
+            echo "current=$current"
+            echo "latest=$latest"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$current" = "$latest" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Een lagere versie dan de pin wijst op een kapotte of teruggezette
+          # feed, niet op een gewenste downgrade.
+          if [ "$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -1)" = "$current" ]; then
+            echo "FOUT: Go ${latest} uit de feed is lager dan de pin ${current}" >&2
+            exit 1
+          fi
+          # De checksums uit de feed vertrouwen, zoals node-version de
+          # SHASUMS256.txt van nodejs.org: zelf downloaden en hashen zegt niets
+          # extra's over de herkomst. De build toetst de tarball ertegen.
+          sha_amd64=$(jq -r --arg f "go${latest}.linux-amd64.tar.gz" \
+            '.[].files[]? | select(.filename == $f and .kind == "archive") | .sha256' <<<"$feed")
+          sha_arm64=$(jq -r --arg f "go${latest}.linux-arm64.tar.gz" \
+            '.[].files[]? | select(.filename == $f and .kind == "archive") | .sha256' <<<"$feed")
+          for sha in "$sha_amd64" "$sha_arm64"; do
+            if ! [[ "$sha" =~ ^[a-f0-9]{64}$ ]]; then
+              echo "FOUT: '${sha}' is geen sha256 uit de Go-feed voor go${latest}" >&2
+              exit 1
+            fi
+          done
+          current_amd64=$(grep -oP 'amd64\)\s*GO_SHA=\K[a-f0-9]{64}' Dockerfile)
+          current_arm64=$(grep -oP 'arm64\)\s*GO_SHA=\K[a-f0-9]{64}' Dockerfile)
+          vervang="${GITHUB_WORKSPACE}/.github/scripts/vervang-pin.sh"
+          "$vervang" Dockerfile "GO_VERSION=$current" "GO_VERSION=$latest" 1
+          "$vervang" Dockerfile "GO_SHA=$current_amd64" "GO_SHA=$sha_amd64" 1
+          "$vervang" Dockerfile "GO_SHA=$current_arm64" "GO_SHA=$sha_arm64" 1
+          # De tools-tabel in de README noemt alleen major.minor; zo verschuiven
+          # tabel en Dockerfile in dezelfde commit. vervang-pin.sh weigert een
+          # spatie, dus de minor staat hier los; precies één treffer bewaakt dat
+          # er niets anders meeverschuift.
+          if [ "${current%.*}" != "${latest%.*}" ]; then
+            "$vervang" README.md "${current%.*}" "${latest%.*}" 1
+          fi
+          {
+            echo "changed=true"
+            echo "amd64=$sha_amd64"
+            echo "arm64=$sha_arm64"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open auto-PR if Go changed
+        if: steps.compare.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          branch: deps/go
+          delete-branch: true
+          commit-message: "chore(deps): bump Go naar ${{ steps.compare.outputs.latest }}"
+          title: "chore(deps): bump Go naar ${{ steps.compare.outputs.latest }}"
+          labels: dependencies
+          body: |
+            Nieuwe stabiele Go-release gedetecteerd op go.dev/dl. Bij een nieuwe
+            minor-versie is ook de vermelding in `README.md` bijgewerkt.
+
+            - **Oude versie:** `${{ steps.compare.outputs.current }}`
+            - **Nieuwe versie:** `${{ steps.compare.outputs.latest }}`
+            - **SHA amd64:** `${{ steps.compare.outputs.amd64 }}`
+            - **SHA arm64:** `${{ steps.compare.outputs.arm64 }}`
+            - **Release notes:** https://go.dev/doc/devel/release
+
+            Verifieer lokaal met `INSTALL_FUNDAMENT=true docker compose build --no-cache` voor je merget.
+            Deze PR is door `GITHUB_TOKEN` geopend en start daardoor geen workflow-runs; sluit en
+            heropen hem om de checks alsnog te laten draaien.
+
+  # Job 2e: functl — Fundament publiceert alleen de rolling release
+  # `functl-latest`. De commit uit die release wordt een pseudo-versie, en de
+  # h1-hash komt uit de checksum-database van Go; de build toetst de module
+  # daar zelf nog eens tegen bij `go mod download`.
+  functl-version:
+    name: functl-version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Determine functl-latest commit and compare
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=fundament-oss/fundament
+          module="github.com/${repo}"
+          max_dagen=30
+          if ! body=$(gh api "repos/${repo}/releases/tags/functl-latest" --jq .body); then
+            echo "FOUT: kon de release functl-latest niet ophalen via de GitHub-API" >&2
+            exit 1
+          fi
+          # Een release-body kan CRLF-regeleinden hebben; de `\r` zou anders
+          # in de commit belanden en de toets hieronder laten falen.
+          body=$(tr -d '\r' <<<"$body")
+          if [ "$(grep -c '^- Commit: ' <<<"$body" || true)" -ne 1 ]; then
+            echo "FOUT: verwacht precies één '- Commit:'-regel in de release functl-latest" >&2
+            exit 1
+          fi
+          commit=$(sed -n 's/^- Commit: //p' <<<"$body")
+          # De commit komt uit een repository van derden en belandt hieronder
+          # in curl-URL's; alleen een volledige hash is hier geldig.
+          if ! [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "FOUT: onverwachte commit '$commit' in functl-latest (verwacht: 40 hex-tekens)" >&2
+            exit 1
+          fi
+          # Stopt upstream met verversen van de rolling release, dan blijft
+          # deze job anders wekelijks groen op een verouderde pin. published_at
+          # helpt niet: die wordt bij verversen niet bijgewerkt.
+          if ! stand=$(gh api "repos/${repo}/compare/${commit}...master" \
+                 --jq '"\(.ahead_by) \(.base_commit.commit.committer.date)"'); then
+            echo "FOUT: kon commit ${commit} niet met master vergelijken via de GitHub-API" >&2
+            exit 1
+          fi
+          read -r voor datum <<<"$stand"
+          if ! [[ "$voor" =~ ^[0-9]+$ && "$datum" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+            echo "FOUT: onverwachte vergelijking van ${commit} met master ('${stand}')" >&2
+            exit 1
+          fi
+          dagen=$(( ($(date -u +%s) - $(date -u -d "$datum" +%s)) / 86400 ))
+          if [ "$voor" -gt 0 ] && [ "$dagen" -gt "$max_dagen" ]; then
+            echo "FOUT: functl-latest staat op ${commit} (${dagen} dagen oud) en master loopt ${voor} commits voor; upstream ververst de rolling release niet meer" >&2
+            exit 1
+          fi
+          if ! info=$(curl -fsSL "https://proxy.golang.org/${module}/@v/${commit}.info"); then
+            echo "FOUT: kon de module-info van commit ${commit} niet ophalen via proxy.golang.org" >&2
+            exit 1
+          fi
+          if ! latest=$(jq -r '.Version // empty' <<<"$info"); then
+            echo "FOUT: de module-info van proxy.golang.org is geen leesbare JSON" >&2
+            exit 1
+          fi
+          if [ -z "$latest" ]; then
+            echo "FOUT: kon de pseudo-versie van commit ${commit} niet bepalen via proxy.golang.org" >&2
+            exit 1
+          fi
+          if ! [[ "$latest" =~ ^v0\.0\.0-[0-9]{14}-[0-9a-f]{12}$ ]]; then
+            echo "FOUT: onverwachte pseudo-versie '$latest' (verwacht: v0.0.0-<tijd>-<commit>)" >&2
+            exit 1
+          fi
+          # Zonder deze toets kan de proxy een geldig gevormde versie van een
+          # andere commit teruggeven, en pint de PR iets anders dan de release.
+          if [ "${latest##*-}" != "${commit:0:12}" ]; then
+            echo "FOUT: pseudo-versie '$latest' hoort niet bij commit ${commit}" >&2
+            exit 1
+          fi
+          current=$(grep -oE 'FUNCTL_VERSION=v0\.0\.0-[0-9]{14}-[0-9a-f]{12}' Dockerfile | head -1 | cut -d= -f2 || true)
+          if [ -z "$current" ]; then
+            echo "FOUT: kon huidige FUNCTL_VERSION niet uit Dockerfile lezen" >&2
+            exit 1
+          fi
+          # Precies één pin per naam; zie de toelichting bij node-version.
+          for pin in FUNCTL_VERSION FUNCTL_H1; do
+            if [ "$(grep -oE "${pin}=" Dockerfile | wc -l)" -ne 1 ]; then
+              echo "FOUT: verwacht precies één ${pin}-pin in de Dockerfile" >&2
+              exit 1
+            fi
+          done
+          current_h1=$(grep -oE 'FUNCTL_H1=h1:[A-Za-z0-9+/]{43}=' Dockerfile | cut -d= -f2- || true)
+          if [ -z "$current_h1" ]; then
+            echo "FOUT: kon huidige FUNCTL_H1 niet uit Dockerfile lezen" >&2
+            exit 1
+          fi
+          {
+            echo "current=$current"
+            echo "latest=$latest"
+            echo "commit=$commit"
+            echo "old_commit=${current##*-}"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$current" = "$latest" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Een oudere commit dan de pin is geen bump maar een teruggezette of
+          # vervalste release. Beide versies zijn op vorm getoetst, dus het
+          # tijdstempel staat op een vaste plek en vergelijkt als tekst.
+          if [[ "${latest:7:14}" < "${current:7:14}" ]]; then
+            echo "FOUT: pseudo-versie '$latest' is ouder dan de pin '$current'" >&2
+            exit 1
+          fi
+          lookup=$(curl -fsSL "https://sum.golang.org/lookup/${module}@${latest}" || true)
+          h1=$(awk -v m="$module" -v v="$latest" '$1 == m && $2 == v {print $3}' <<<"$lookup")
+          if ! [[ "$h1" =~ ^h1:[A-Za-z0-9+/]{43}=$ ]]; then
+            echo "FOUT: geen geldige h1-hash voor ${module}@${latest} uit sum.golang.org ('${h1}')" >&2
+            exit 1
+          fi
+          # GOTOOLCHAIN=local: een `go`-regel boven de gepinde Go laat de
+          # image-build falen. Dat blokkeert de bump niet, maar de PR moet het
+          # zeggen, want dan hoort er eerst een Go-bump bij.
+          mod=$(curl -fsSL "https://proxy.golang.org/${module}/@v/${latest}.mod" || true)
+          go_mod=$(awk '$1 == "go" {print $2}' <<<"$mod")
+          if ! [[ "$go_mod" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "FOUT: onverwachte go-regel '${go_mod}' in de go.mod van ${module}@${latest}" >&2
+            exit 1
+          fi
+          go_pin=$(grep -oE 'GO_VERSION=[0-9]+\.[0-9]+\.[0-9]+' Dockerfile | head -1 | cut -d= -f2 || true)
+          if [ -z "$go_pin" ]; then
+            echo "FOUT: kon huidige GO_VERSION niet uit Dockerfile lezen" >&2
+            exit 1
+          fi
+          go_te_laag=false
+          if [ "$(printf '%s\n%s\n' "$go_pin" "$go_mod" | sort -V | tail -1)" != "$go_pin" ]; then
+            go_te_laag=true
+            echo "::warning::go.mod van ${module}@${latest} vraagt go ${go_mod}, de Dockerfile pint Go ${go_pin}"
+          fi
+          vervang="${GITHUB_WORKSPACE}/.github/scripts/vervang-pin.sh"
+          "$vervang" Dockerfile "FUNCTL_VERSION=$current" "FUNCTL_VERSION=$latest" 1
+          "$vervang" Dockerfile "FUNCTL_H1=$current_h1" "FUNCTL_H1=$h1" 1
+          {
+            echo "changed=true"
+            echo "h1=$h1"
+            echo "go_mod=$go_mod"
+            echo "go_pin=$go_pin"
+            echo "go_te_laag=$go_te_laag"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open auto-PR if functl changed
+        if: steps.compare.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          branch: deps/functl
+          delete-branch: true
+          commit-message: "chore(deps): bump functl naar ${{ steps.compare.outputs.latest }}"
+          title: "chore(deps): bump functl naar ${{ steps.compare.outputs.latest }}"
+          labels: dependencies
+          body: |
+            Nieuwe commit achter de rolling release `functl-latest` van Fundament.
+
+            - **Oude versie:** `${{ steps.compare.outputs.current }}`
+            - **Nieuwe versie:** `${{ steps.compare.outputs.latest }}`
+            - **h1:** `${{ steps.compare.outputs.h1 }}` (sum.golang.org)
+            - **`go`-regel in go.mod:** `${{ steps.compare.outputs.go_mod }}`; de Dockerfile pint Go `${{ steps.compare.outputs.go_pin }}`
+            - **Wijzigingen:** https://github.com/fundament-oss/fundament/compare/${{ steps.compare.outputs.old_commit }}...${{ steps.compare.outputs.commit }}
+
+            ${{ steps.compare.outputs.go_te_laag == 'true' && format('**Let op:** de go.mod vraagt Go {0}, de Dockerfile pint Go {1}. Met `GOTOOLCHAIN=local` faalt de image-build; merge eerst een Go-bump naar minstens {0}.', steps.compare.outputs.go_mod, steps.compare.outputs.go_pin) || '' }}
+
+            Loop bij het reviewen `.trivyignore.yaml` na: staat er een suppressie op `usr/local/bin/functl`
+            voor een module die deze commit bumpt, haal die dan weg. `build-variants` faalt zolang de
+            suppressie blijft staan.
+
+            `functl` draait tijdens de image-build (`functl version`). Bekijk de wijzigingen
+            en verifieer lokaal met `INSTALL_FUNDAMENT=true docker compose build --no-cache` voor je merget.
+            Deze PR is door `GITHUB_TOKEN` geopend en start daardoor geen workflow-runs; sluit en
+            heropen hem om de checks alsnog te laten draaien.
+
+  # Job 2f: jdtls — Eclipse publiceert milestones alleen op download.eclipse.org,
+  # niet als GitHub-release. Een tag zonder milestone-map is nog niet te
+  # installeren; daarom is de map-index de bron en niet de tags.
+  # Bumpt versie, build-stempel en SHA in één keer: de tarballnaam bevat alle
+  # drie.
+  jdtls-version:
+    name: jdtls-version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Determine latest jdtls milestone and compare
+        id: compare
+        run: |
+          set -euo pipefail
+          basis="https://download.eclipse.org/jdtls/milestones"
+          index=$(curl -fsSL "${basis}/" || true)
+          # Alleen mapnamen van de vorm X.Y.Z tellen: de index bevat ook
+          # `repository` en navigatielinks. Het patroon is tegelijk de
+          # validatie, want de versie belandt hieronder in curl- en
+          # sed-argumenten.
+          latest=$(grep -oE "href='/jdtls/milestones/[0-9]+\.[0-9]+\.[0-9]+'" <<<"$index" \
+            | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -1 || true)
+          if [ -z "$latest" ]; then
+            echo "FOUT: kon laatste jdtls-milestone niet bepalen uit ${basis}/" >&2
+            exit 1
+          fi
+          for pin in JDTLS_VERSION JDTLS_BUILD JDTLS_SHA256; do
+            if [ "$(grep -oE "${pin}=" Dockerfile | wc -l)" -ne 1 ]; then
+              echo "FOUT: verwacht precies één ${pin}-pin in de Dockerfile" >&2
+              exit 1
+            fi
+          done
+          current=$(grep -oE 'JDTLS_VERSION=[0-9]+\.[0-9]+\.[0-9]+' Dockerfile | cut -d= -f2 || true)
+          current_build=$(grep -oE 'JDTLS_BUILD=[0-9]{12}' Dockerfile | cut -d= -f2 || true)
+          current_sha=$(grep -oE 'JDTLS_SHA256=[a-f0-9]{64}' Dockerfile | cut -d= -f2 || true)
+          if [ -z "$current" ] || [ -z "$current_build" ] || [ -z "$current_sha" ]; then
+            echo "FOUT: kon de huidige jdtls-pins niet uit de Dockerfile lezen" >&2
+            exit 1
+          fi
+          {
+            echo "current=$current"
+            echo "latest=$latest"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$current" = "$latest" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # latest.txt noemt de tarball van deze milestone; de build-stempel
+          # erin is niet uit de versie af te leiden.
+          naam=$(curl -fsSL "${basis}/${latest}/latest.txt" | tr -d '\r\n' || true)
+          if ! [[ "$naam" =~ ^jdt-language-server-${latest//./\\.}-([0-9]{12})\.tar\.gz$ ]]; then
+            echo "FOUT: onverwachte tarballnaam '$naam' in ${basis}/${latest}/latest.txt" >&2
+            exit 1
+          fi
+          build="${BASH_REMATCH[1]}"
+          tmpdir=$(mktemp -d)
+          curl -fsSL -o "$tmpdir/jdtls.tar.gz" "${basis}/${latest}/${naam}"
+          # `curl -f` weert alleen HTTP-fouten; een 200 met een andere body
+          # levert een keurige SHA over de verkeerde inhoud.
+          if [ "$(head -c 2 "$tmpdir/jdtls.tar.gz" | od -An -tx1 | tr -d ' \n')" != "1f8b" ]; then
+            echo "FOUT: de jdtls-download is geen gzip-archief" >&2
+            exit 1
+          fi
+          # Geen `tar -t | grep -q`: grep stopt bij de eerste treffer, tar
+          # krijgt SIGPIPE en onder pipefail faalt dan juist de goede tarball.
+          if ! tar -tzf "$tmpdir/jdtls.tar.gz" bin/jdtls >/dev/null 2>&1; then
+            echo "FOUT: de jdtls-tarball bevat geen bin/jdtls" >&2
+            exit 1
+          fi
+          sha=$(sha256sum "$tmpdir/jdtls.tar.gz" | awk '{print $1}')
+          # Dezelfde server, dus geen herkomstbewijs; wel een vangnet voor een
+          # afgebroken of vervangen download.
+          upstream_sha=$(curl -fsSL "${basis}/${latest}/${naam}.sha256" | awk '{print $1}' || true)
+          rm -rf "$tmpdir"
+          if [ "$upstream_sha" != "$sha" ]; then
+            echo "FOUT: SHA van de download ($sha) wijkt af van ${naam}.sha256 ('$upstream_sha')" >&2
+            exit 1
+          fi
+          "${GITHUB_WORKSPACE}/.github/scripts/vervang-pin.sh" Dockerfile "JDTLS_VERSION=$current" "JDTLS_VERSION=$latest" 1
+          "${GITHUB_WORKSPACE}/.github/scripts/vervang-pin.sh" Dockerfile "JDTLS_BUILD=$current_build" "JDTLS_BUILD=$build" 1
+          "${GITHUB_WORKSPACE}/.github/scripts/vervang-pin.sh" Dockerfile "JDTLS_SHA256=$current_sha" "JDTLS_SHA256=$sha" 1
+          {
+            echo "changed=true"
+            echo "build=$build"
+            echo "sha=$sha"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open auto-PR if jdtls changed
+        if: steps.compare.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          branch: deps/jdtls
+          delete-branch: true
+          commit-message: "chore(deps): bump jdtls naar ${{ steps.compare.outputs.latest }}"
+          title: "chore(deps): bump jdtls naar ${{ steps.compare.outputs.latest }}"
+          labels: dependencies
+          body: |
+            Nieuwe jdtls-milestone gedetecteerd op download.eclipse.org.
+
+            - **Oude versie:** `${{ steps.compare.outputs.current }}`
+            - **Nieuwe versie:** `${{ steps.compare.outputs.latest }}` (build `${{ steps.compare.outputs.build }}`)
+            - **SHA-256:** `${{ steps.compare.outputs.sha }}`
+            - **Wijzigingen:** https://github.com/eclipse-jdtls/eclipse.jdt.ls/compare/v${{ steps.compare.outputs.current }}...v${{ steps.compare.outputs.latest }}
+
+            jdtls bundelt zijn eigen jars. Loop bij het reviewen `.trivyignore.yaml` na: staat er
+            een suppressie op een jar onder `opt/jdtls/` die deze milestone bumpt, haal die dan weg.
+            `build-variants` faalt zolang de suppressie blijft staan.
+
+            Een milestone kan een hogere Java-versie eisen dan de docs noemen (SDKman-sectie in
+            `claude-sandbox/docs/opstarten-en-afsluiten.md`). Start jdtls daarom in de image met
+            de JDK van `sdk install java` voor je merget.
+
+            Verifieer lokaal met `docker compose build --no-cache` voor je merget.
+            Deze PR is door `GITHUB_TOKEN` geopend en start daardoor geen workflow-runs; sluit en
+            heropen hem om de checks alsnog te laten draaien.
 
   # Job 3: Debian-security-updates in de gepubliceerde image. Waarom de
   # `apt-get upgrade`-laag een epoch nodig heeft staat bij de ARG in de
@@ -540,7 +1044,7 @@ jobs:
       # Ook nodig wanneer het package publiek is: anonieme GHCR-pulls lopen
       # tegen een lagere rate limit aan.
       - name: Log in to GHCR
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -1066,7 +1570,7 @@ jobs:
 
       - name: Open auto-PR if a bump is needed
         if: steps.compare.outputs.changed == 'true'
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           branch: deps/apt-security-refresh
           delete-branch: true
@@ -1097,3 +1601,597 @@ jobs:
             hetzelfde als "geen fix": kijk eerst of de suite hem later alsnog
             uitlevert, en pas als dat aantoonbaar niet gebeurt hoort hij met
             reden in `.trivyignore.yaml`.
+
+  # Job 4a: kubectl — bewust op één minor gepind (zie de comment bij
+  # de kubectl-laag in de Dockerfile), dus deze job volgt alleen patches via
+  # stable-<minor>.txt. Een nieuwere minor in stable.txt wordt gemeld, niet
+  # gebumpt: die keuze volgt de clusterversies en hoort een eigen afweging te zijn.
+  kubectl-version:
+    name: kubectl-version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Determine latest kubectl patch within the pinned minor and compare
+        id: compare
+        run: |
+          set -euo pipefail
+          current=$(grep -oE 'KUBECTL_VERSION=v[0-9]+\.[0-9]+\.[0-9]+' Dockerfile | head -1 | cut -d= -f2 || true)
+          if [ -z "$current" ]; then
+            echo "FOUT: kon huidige KUBECTL_VERSION niet uit Dockerfile lezen" >&2
+            exit 1
+          fi
+          # Precies één pin verwachten; zie de toelichting bij node-version.
+          if [ "$(grep -oE 'KUBECTL_VERSION=' Dockerfile | wc -l)" -ne 1 ]; then
+            echo "FOUT: verwacht precies één KUBECTL_VERSION-pin in de Dockerfile" >&2
+            exit 1
+          fi
+          # Ook bij gelijke versie: een verdwenen SHA-pin hoort niet pas bij de
+          # volgende patch op te vallen. Eigen namen (KUBECTL_SHA), zodat de
+          # telling van de delta-job er niet over struikelt. De lookahead weigert
+          # een hash van meer dan 64 tekens.
+          declare -A pin
+          for arch in amd64 arm64; do
+            if [ "$(grep -oP "${arch}\\)\\s*KUBECTL_SHA=[a-f0-9]{64}(?![a-f0-9])" Dockerfile | wc -l)" -ne 1 ]; then
+              echo "FOUT: verwacht precies één ${arch}-SHA-pin voor kubectl in de Dockerfile" >&2
+              exit 1
+            fi
+            pin[$arch]=$(grep -oP "${arch}\\)\\s*KUBECTL_SHA=\\K[a-f0-9]{64}(?![a-f0-9])" Dockerfile)
+          done
+          # De gepubliceerde checksum vertrouwen, zoals node-version de
+          # SHASUMS256.txt: hij komt van dezelfde host als de binary, dus zelf
+          # downloaden en hashen zegt niets extra's over de herkomst. De build
+          # toetst de binary ertegen.
+          checksum() { # versie arch -> sha256
+            local s
+            if ! s=$(curl -fsSL "https://dl.k8s.io/release/$1/bin/linux/$2/kubectl.sha256"); then
+              echo "FOUT: kon de $2-checksum van kubectl $1 niet ophalen" >&2
+              return 1
+            fi
+            if ! [[ "$s" =~ ^[a-f0-9]{64}$ ]]; then
+              echo "FOUT: '$s' is geen sha256 uit kubectl.sha256 voor $2 $1" >&2
+              return 1
+            fi
+            printf '%s' "$s"
+          }
+          minor=${current%.*}
+          if ! latest=$(curl -fsSL "https://dl.k8s.io/release/stable-${minor#v}.txt"); then
+            echo "FOUT: kon stable-${minor#v}.txt niet ophalen van dl.k8s.io" >&2
+            exit 1
+          fi
+          # De versie komt van buiten en belandt in curl- en sed-argumenten;
+          # `=~` toetst de hele waarde, ook een tweede regel.
+          if ! [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "FOUT: onverwachte kubectl-versie '$latest' in stable-${minor#v}.txt (verwacht: vX.Y.Z)" >&2
+            exit 1
+          fi
+          if [ "${latest%.*}" != "$minor" ]; then
+            echo "FOUT: stable-${minor#v}.txt noemt ${latest}, buiten de gepinde minor ${minor}" >&2
+            exit 1
+          fi
+          if ! stable=$(curl -fsSL https://dl.k8s.io/release/stable.txt); then
+            echo "FOUT: kon stable.txt niet ophalen van dl.k8s.io" >&2
+            exit 1
+          fi
+          if ! [[ "$stable" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "FOUT: onverwachte kubectl-versie '$stable' in stable.txt (verwacht: vX.Y.Z)" >&2
+            exit 1
+          fi
+          # Numeriek: als tekst is v1.100 lager dan v1.35.
+          nieuwere_minor=false
+          if [ "${stable%.*}" != "$minor" ] \
+             && [ "$(printf '%s\n%s\n' "$minor" "${stable%.*}" | sort -V | tail -1)" = "${stable%.*}" ]; then
+            nieuwere_minor=true
+            # Upstream ondersteunt de drie nieuwste minors. Daarbuiten komen er
+            # geen patches en dus geen auto-PR meer; alleen een rode run valt op.
+            s=${stable%.*}; s=${s#v}; p=${minor#v}
+            if [ "${s%%.*}" != "${p%%.*}" ] || [ $(( 10#${s#*.} - 10#${p#*.} )) -ge 3 ]; then
+              echo "FOUT: stable.txt staat op ${stable}; de gepinde minor ${minor} valt buiten de drie ondersteunde minors en krijgt geen patches meer. Kies een nieuwere minor (zie de comment bij de kubectl-laag in de Dockerfile)." >&2
+              exit 1
+            fi
+            echo "::warning::stable.txt staat op ${stable}, een nieuwere minor dan de gepinde ${minor}; deze job bumpt alleen patches binnen ${minor}"
+          fi
+          {
+            echo "current=$current"
+            echo "latest=$latest"
+            echo "minor=$minor"
+            echo "stable=$stable"
+            echo "nieuwere_minor=$nieuwere_minor"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$current" = "$latest" ]; then
+            # Een gewijzigde of verkeerd overgenomen checksum mag niet blijven
+            # staan tot de volgende patch: CI bouwt de K8S-laag niet op arm64.
+            for arch in amd64 arm64; do
+              up=$(checksum "$current" "$arch") || exit 1
+              if [ "$up" != "${pin[$arch]}" ]; then
+                echo "FOUT: de ${arch}-SHA-pin van kubectl ${current} wijkt af van upstream (${up})" >&2
+                exit 1
+              fi
+            done
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Een lagere versie dan de pin wijst op een kapotte of teruggezette
+          # feed, niet op een gewenste downgrade.
+          if [ "$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -1)" = "$current" ]; then
+            echo "FOUT: kubectl ${latest} uit stable-${minor#v}.txt is lager dan de pin ${current}" >&2
+            exit 1
+          fi
+          declare -A sha
+          for arch in amd64 arm64; do
+            sha[$arch]=$(checksum "$latest" "$arch") || exit 1
+          done
+          vervang="${GITHUB_WORKSPACE}/.github/scripts/vervang-pin.sh"
+          "$vervang" Dockerfile "KUBECTL_VERSION=$current" "KUBECTL_VERSION=$latest" 1
+          "$vervang" Dockerfile "KUBECTL_SHA=${pin[amd64]}" "KUBECTL_SHA=${sha[amd64]}" 1
+          "$vervang" Dockerfile "KUBECTL_SHA=${pin[arm64]}" "KUBECTL_SHA=${sha[arm64]}" 1
+          {
+            echo "changed=true"
+            echo "amd64=${sha[amd64]}"
+            echo "arm64=${sha[arm64]}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open auto-PR if kubectl changed
+        if: steps.compare.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          branch: deps/kubectl
+          delete-branch: true
+          commit-message: "chore(deps): bump kubectl naar ${{ steps.compare.outputs.latest }}"
+          title: "chore(deps): bump kubectl naar ${{ steps.compare.outputs.latest }}"
+          labels: dependencies
+          body: |
+            Nieuwe kubectl-patch binnen de gepinde minor ${{ steps.compare.outputs.minor }}, gedetecteerd via
+            `dl.k8s.io/release/stable-<minor>.txt`.
+
+            - **Oude versie:** `${{ steps.compare.outputs.current }}`
+            - **Nieuwe versie:** `${{ steps.compare.outputs.latest }}`
+            - **SHA amd64:** `${{ steps.compare.outputs.amd64 }}`
+            - **SHA arm64:** `${{ steps.compare.outputs.arm64 }}`
+            - **Release notes:** https://github.com/kubernetes/kubernetes/releases/tag/${{ steps.compare.outputs.latest }}
+
+            ${{ steps.compare.outputs.nieuwere_minor == 'true' && format('**Let op:** `stable.txt` staat op {0}, een nieuwere minor dan de gepinde {1}. Deze PR blijft binnen {1}; verzet de minor alleen bewust, als de clusterversies van Fundament dat vragen (zie de comment bij de kubectl-laag in de Dockerfile).', steps.compare.outputs.stable, steps.compare.outputs.minor) || '' }}
+
+            Loop bij het reviewen `.trivyignore.yaml` na: staat er een suppressie op `usr/local/bin/kubectl`
+            die deze release oplost, haal die dan weg. `build-variants` faalt zolang de suppressie blijft staan.
+
+            Verifieer lokaal met `INSTALL_FUNDAMENT=true docker compose build --no-cache` voor je merget.
+            Deze PR is door `GITHUB_TOKEN` geopend en start daardoor geen workflow-runs; sluit en
+            heropen hem om de checks alsnog te laten draaien.
+
+  # Job 4b: helm — de laatste release binnen de gepinde major. helm brengt v3 en
+  # v4 naast elkaar uit, dus releases/latest kan een v3-patch zijn; de job kiest
+  # zelf uit de lijst. Een nieuwe major wordt gemeld, niet gebumpt. Bij een
+  # nieuwe minor verschuiven de vermeldingen in de README en docs/kubernetes.md mee.
+  helm-version:
+    name: helm-version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Determine latest helm release within the pinned major and compare
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          current=$(grep -oE 'HELM_VERSION=v[0-9]+\.[0-9]+\.[0-9]+' Dockerfile | head -1 | cut -d= -f2 || true)
+          if [ -z "$current" ]; then
+            echo "FOUT: kon huidige HELM_VERSION niet uit Dockerfile lezen" >&2
+            exit 1
+          fi
+          # Precies één pin verwachten; zie de toelichting bij node-version.
+          if [ "$(grep -oE 'HELM_VERSION=' Dockerfile | wc -l)" -ne 1 ]; then
+            echo "FOUT: verwacht precies één HELM_VERSION-pin in de Dockerfile" >&2
+            exit 1
+          fi
+          # Zie kubectl-version: ook zonder nieuwe release, en op eigen namen.
+          declare -A pin
+          for arch in amd64 arm64; do
+            if [ "$(grep -oP "${arch}\\)\\s*HELM_SHA=[a-f0-9]{64}(?![a-f0-9])" Dockerfile | wc -l)" -ne 1 ]; then
+              echo "FOUT: verwacht precies één ${arch}-SHA-pin voor helm in de Dockerfile" >&2
+              exit 1
+            fi
+            pin[$arch]=$(grep -oP "${arch}\\)\\s*HELM_SHA=\\K[a-f0-9]{64}(?![a-f0-9])" Dockerfile)
+          done
+          # Zie kubectl-version: de gepubliceerde checksum van get.helm.sh.
+          checksum() { # versie arch -> sha256
+            local bestand="helm-$1-linux-$2.tar.gz" sums s
+            if ! sums=$(curl -fsSL "https://get.helm.sh/${bestand}.sha256sum"); then
+              echo "FOUT: kon de checksum van ${bestand} niet ophalen" >&2
+              return 1
+            fi
+            s=$(awk -v f="$bestand" '$2 == f {print $1}' <<<"$sums")
+            if ! [[ "$s" =~ ^[a-f0-9]{64}$ ]]; then
+              echo "FOUT: '$s' is geen sha256 uit ${bestand}.sha256sum" >&2
+              return 1
+            fi
+            printf '%s' "$s"
+          }
+          major=${current%%.*}
+          # Alle pagina's: v3 en v4 krijgen naast elkaar patches, dus de nieuwste
+          # v4 staat niet gegarandeerd op de eerste.
+          if ! releases=$(gh api --paginate 'repos/helm/helm/releases?per_page=100'); then
+            echo "FOUT: kon de releases van helm/helm niet ophalen via de GitHub API" >&2
+            exit 1
+          fi
+          # De tags komen uit een repository van derden en belanden in curl- en
+          # sed-argumenten. Dit filter is de vormtoets: alleen gepubliceerde,
+          # stabiele vX.Y.Z-tags gaan verder, de rest valt weg. `\A…\z` en niet
+          # `^…$`: `$` laat in jq een afsluitende newline door. Numeriek
+          # sorteren: de volgorde van de API is geen contract, en als tekst is
+          # v4.10 lager dan v4.9. `--paginate` levert de pagina's als losse
+          # lijsten achter elkaar; `jq -s` en `.[][]` voegen ze samen.
+          stabiel='[.[][] | select(.draft == false and .prerelease == false) | .tag_name | strings
+                    | select(test("\\Av[0-9]+\\.[0-9]+\\.[0-9]+\\z"))]
+                   | sort_by(ltrimstr("v") | split(".") | map(tonumber))'
+          if ! latest=$(jq -rs --arg m "${major#v}" "$stabiel"' | map(select(ltrimstr("v") | split(".")[0] == $m)) | last // empty' <<<"$releases") \
+             || ! hoogste=$(jq -rs "$stabiel"' | last // empty' <<<"$releases") \
+             || ! bekend=$(jq -rs --arg c "$current" "$stabiel"' | any(.[]; . == $c)' <<<"$releases"); then
+            echo "FOUT: de releases van helm/helm zijn geen leesbare JSON-lijst" >&2
+            exit 1
+          fi
+          if [ -z "$latest" ]; then
+            echo "FOUT: kon geen stabiele helm-release binnen major ${major} vinden" >&2
+            exit 1
+          fi
+          # Ontbreekt de pin zelf, dan is de lijst onvolledig of teruggezet en
+          # zegt "geen nieuwere release" niets. Staat hij erin, dan is latest
+          # nooit lager dan de pin.
+          if [ "$bekend" != true ]; then
+            echo "FOUT: de gepinde helm ${current} staat niet tussen de stabiele releases van helm/helm" >&2
+            exit 1
+          fi
+          nieuwe_major=false
+          if [ "${hoogste%%.*}" != "$major" ]; then
+            nieuwe_major=true
+            echo "::warning::helm ${hoogste} is uit, een nieuwere major dan de gepinde ${major}; deze job bumpt alleen binnen ${major}"
+          fi
+          {
+            echo "current=$current"
+            echo "latest=$latest"
+            echo "major=$major"
+            echo "hoogste=$hoogste"
+            echo "nieuwe_major=$nieuwe_major"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$current" = "$latest" ]; then
+            # Zie kubectl-version: ook de pins van de huidige versie toetsen.
+            for arch in amd64 arm64; do
+              up=$(checksum "$current" "$arch") || exit 1
+              if [ "$up" != "${pin[$arch]}" ]; then
+                echo "FOUT: de ${arch}-SHA-pin van helm ${current} wijkt af van upstream (${up})" >&2
+                exit 1
+              fi
+            done
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          declare -A sha
+          for arch in amd64 arm64; do
+            sha[$arch]=$(checksum "$latest" "$arch") || exit 1
+          done
+          vervang="${GITHUB_WORKSPACE}/.github/scripts/vervang-pin.sh"
+          "$vervang" Dockerfile "HELM_VERSION=$current" "HELM_VERSION=$latest" 1
+          "$vervang" Dockerfile "HELM_SHA=${pin[amd64]}" "HELM_SHA=${sha[amd64]}" 1
+          "$vervang" Dockerfile "HELM_SHA=${pin[arm64]}" "HELM_SHA=${sha[arm64]}" 1
+          # De README en docs/kubernetes.md noemen alleen major.minor, zonder v.
+          # Met de omringende tekst erbij, zodat een ander getal met dezelfde
+          # cijfers blijft staan; vervang-pin.sh weigert die tekens, dus perl
+          # met \Q…\E. Precies één treffer per bestand.
+          vermelding() { # bestand oud nieuw
+            local n
+            n=$(grep -oF -- "$2" "$1" | wc -l || true)
+            if [ "$n" -ne 1 ]; then
+              echo "FOUT: '$2' komt ${n}× voor in $1, verwacht 1×" >&2
+              return 1
+            fi
+            OUD="$2" NIEUW="$3" perl -pi -e 's/\Q$ENV{OUD}\E/$ENV{NIEUW}/g' "$1"
+            echo "$1: $2 -> $3 (1×)"
+          }
+          oud_mm=${current#v}; oud_mm=${oud_mm%.*}
+          nieuw_mm=${latest#v}; nieuw_mm=${nieuw_mm%.*}
+          if [ "$oud_mm" != "$nieuw_mm" ]; then
+            vermelding README.md "helm ${oud_mm} (" "helm ${nieuw_mm} ("
+            vermelding docs/kubernetes.md "\`helm\` (${oud_mm})" "\`helm\` (${nieuw_mm})"
+          fi
+          {
+            echo "changed=true"
+            echo "amd64=${sha[amd64]}"
+            echo "arm64=${sha[arm64]}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open auto-PR if helm changed
+        if: steps.compare.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          branch: deps/helm
+          delete-branch: true
+          commit-message: "chore(deps): bump helm naar ${{ steps.compare.outputs.latest }}"
+          title: "chore(deps): bump helm naar ${{ steps.compare.outputs.latest }}"
+          labels: dependencies
+          body: |
+            Nieuwe helm-release binnen major ${{ steps.compare.outputs.major }} gedetecteerd op GitHub. Bij een
+            nieuwe minor-versie zijn ook de vermeldingen in `README.md` en `docs/kubernetes.md` bijgewerkt.
+
+            - **Oude versie:** `${{ steps.compare.outputs.current }}`
+            - **Nieuwe versie:** `${{ steps.compare.outputs.latest }}`
+            - **SHA amd64:** `${{ steps.compare.outputs.amd64 }}`
+            - **SHA arm64:** `${{ steps.compare.outputs.arm64 }}`
+            - **Release notes:** https://github.com/helm/helm/releases/tag/${{ steps.compare.outputs.latest }}
+
+            ${{ steps.compare.outputs.nieuwe_major == 'true' && format('**Let op:** helm {0} is uit, een nieuwere major dan de gepinde {1}. Deze PR blijft binnen {1}; een major-sprong is een eigen afweging (charts, plug-ins, de documentatie in `docs/kubernetes.md`).', steps.compare.outputs.hoogste, steps.compare.outputs.major) || '' }}
+
+            Loop bij het reviewen `.trivyignore.yaml` na: staat er een suppressie op `usr/local/bin/helm`
+            die deze release oplost, haal die dan weg, met de melding erover in `docs/kubernetes.md`.
+            `build-variants` faalt zolang de suppressie blijft staan, en `scriptcontroles` als de
+            melding blijft staan nadat de suppressie weg is.
+
+            Verifieer lokaal met `INSTALL_FUNDAMENT=true docker compose build --no-cache` voor je merget.
+            Deze PR is door `GITHUB_TOKEN` geopend en start daardoor geen workflow-runs; sluit en
+            heropen hem om de checks alsnog te laten draaien.
+
+  # Job 4c: just — volgt de mise.toml die de gepinde functl in een nieuwe
+  # plug-in schrijft, niet de nieuwste just: zo bouwt de sandbox met dezelfde
+  # just als de scaffold vraagt. Na een functl-bump stelt deze job de bijpassende
+  # just voor. Bij een nieuwe minor verschuift de vermelding in de README mee.
+  just-version:
+    name: just-version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Determine the just of the pinned functl scaffold and compare
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for naam in JUST_VERSION FUNCTL_VERSION; do
+            if [ "$(grep -oE "${naam}=" Dockerfile | wc -l)" -ne 1 ]; then
+              echo "FOUT: verwacht precies één ${naam}-pin in de Dockerfile" >&2
+              exit 1
+            fi
+          done
+          current=$(grep -oE 'JUST_VERSION=[0-9]+\.[0-9]+\.[0-9]+' Dockerfile | cut -d= -f2 || true)
+          if [ -z "$current" ]; then
+            echo "FOUT: kon huidige JUST_VERSION niet uit Dockerfile lezen" >&2
+            exit 1
+          fi
+          # De commit van de gepinde functl: de laatste twaalf tekens van de
+          # pseudo-versie.
+          commit=$(grep -oE 'FUNCTL_VERSION=v0\.0\.0-[0-9]{14}-[0-9a-f]{12}' Dockerfile | grep -oE '[0-9a-f]{12}$' || true)
+          if [ -z "$commit" ]; then
+            echo "FOUT: kon de commit van FUNCTL_VERSION niet uit Dockerfile lezen" >&2
+            exit 1
+          fi
+          # Zie kubectl-version: ook zonder nieuwe versie, en op eigen namen.
+          declare -A pin
+          for arch in amd64 arm64; do
+            if [ "$(grep -oP "${arch}\\)\\s*JUST_SHA=[a-f0-9]{64}(?![a-f0-9])" Dockerfile | wc -l)" -ne 1 ]; then
+              echo "FOUT: verwacht precies één ${arch}-SHA-pin voor just in de Dockerfile" >&2
+              exit 1
+            fi
+            pin[$arch]=$(grep -oP "${arch}\\)\\s*JUST_SHA=\\K[a-f0-9]{64}(?![a-f0-9])" Dockerfile)
+          done
+          sjabloon=functl/pkg/scaffold/templates/base/mise.toml.tmpl
+          if ! toml=$(gh api -H 'Accept: application/vnd.github.raw' \
+                        "repos/fundament-oss/fundament/contents/${sjabloon}?ref=${commit}"); then
+            echo "FOUT: kon ${sjabloon} van fundament-oss/fundament op ${commit} niet ophalen" >&2
+            exit 1
+          fi
+          # De waarde komt uit een repository van derden en belandt in curl- en
+          # sed-argumenten: precies één regel `just = "X.Y.Z"`, anders stoppen.
+          regels=$(grep -cE '^just[[:space:]]*=' <<<"$toml" || true)
+          if [ "$regels" -ne 1 ]; then
+            echo "FOUT: verwacht precies één just-regel in ${sjabloon}, gevonden: ${regels}" >&2
+            exit 1
+          fi
+          latest=$(sed -nE 's/^just[[:space:]]*=[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)"[[:space:]]*$/\1/p' <<<"$toml")
+          if [ -z "$latest" ]; then
+            echo "FOUT: de just-regel in ${sjabloon} is geen \"X.Y.Z\": $(grep -E '^just[[:space:]]*=' <<<"$toml")" >&2
+            exit 1
+          fi
+          if ! sums=$(curl -fsSL "https://github.com/casey/just/releases/download/${latest}/SHA256SUMS"); then
+            echo "FOUT: kon SHA256SUMS van just ${latest} niet ophalen" >&2
+            exit 1
+          fi
+          declare -A triple=([amd64]=x86_64-unknown-linux-musl [arm64]=aarch64-unknown-linux-musl)
+          declare -A sha
+          for arch in amd64 arm64; do
+            bestand="just-${latest}-${triple[$arch]}.tar.gz"
+            sha[$arch]=$(awk -v f="$bestand" '$2 == f {print $1}' <<<"$sums")
+            if ! [[ "${sha[$arch]}" =~ ^[a-f0-9]{64}$ ]]; then
+              echo "FOUT: '${sha[$arch]}' is geen sha256 voor ${bestand} in SHA256SUMS" >&2
+              exit 1
+            fi
+          done
+          {
+            echo "current=$current"
+            echo "latest=$latest"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$current" = "$latest" ]; then
+            # Zie kubectl-version: ook de pins van de huidige versie toetsen.
+            for arch in amd64 arm64; do
+              if [ "${sha[$arch]}" != "${pin[$arch]}" ]; then
+                echo "FOUT: de ${arch}-SHA-pin van just ${current} wijkt af van upstream (${sha[$arch]})" >&2
+                exit 1
+              fi
+            done
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          vervang="${GITHUB_WORKSPACE}/.github/scripts/vervang-pin.sh"
+          "$vervang" Dockerfile "JUST_VERSION=$current" "JUST_VERSION=$latest" 1
+          "$vervang" Dockerfile "JUST_SHA=${pin[amd64]}" "JUST_SHA=${sha[amd64]}" 1
+          "$vervang" Dockerfile "JUST_SHA=${pin[arm64]}" "JUST_SHA=${sha[arm64]}" 1
+          # De README noemt alleen major.minor, met de komma erachter: zo blijft
+          # een ander getal met dezelfde cijfers staan. Zie helm-version.
+          oud_mm=${current%.*}
+          nieuw_mm=${latest%.*}
+          if [ "$oud_mm" != "$nieuw_mm" ]; then
+            n=$(grep -oF -- "just ${oud_mm}," README.md | wc -l || true)
+            if [ "$n" -ne 1 ]; then
+              echo "FOUT: 'just ${oud_mm},' komt ${n}× voor in README.md, verwacht 1×" >&2
+              exit 1
+            fi
+            OUD="just ${oud_mm}," NIEUW="just ${nieuw_mm}," perl -pi -e 's/\Q$ENV{OUD}\E/$ENV{NIEUW}/g' README.md
+            echo "README.md: just ${oud_mm}, -> just ${nieuw_mm}, (1×)"
+          fi
+          {
+            echo "changed=true"
+            echo "amd64=${sha[amd64]}"
+            echo "arm64=${sha[arm64]}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open auto-PR if just changed
+        if: steps.compare.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          branch: deps/just
+          delete-branch: true
+          commit-message: "chore(deps): bump just naar ${{ steps.compare.outputs.latest }}"
+          title: "chore(deps): bump just naar ${{ steps.compare.outputs.latest }}"
+          labels: dependencies
+          body: |
+            De scaffold van de gepinde functl (commit `${{ steps.compare.outputs.commit }}`) vraagt een andere
+            just in zijn `mise.toml`. Bij een nieuwe minor-versie is ook de vermelding in `README.md` bijgewerkt.
+
+            - **Oude versie:** `${{ steps.compare.outputs.current }}`
+            - **Nieuwe versie:** `${{ steps.compare.outputs.latest }}`
+            - **SHA amd64:** `${{ steps.compare.outputs.amd64 }}`
+            - **SHA arm64:** `${{ steps.compare.outputs.arm64 }}`
+            - **Release notes:** https://github.com/casey/just/releases/tag/${{ steps.compare.outputs.latest }}
+
+            Verifieer lokaal met `INSTALL_FUNDAMENT=true docker compose build --no-cache` voor je merget.
+            Deze PR is door `GITHUB_TOKEN` geopend en start daardoor geen workflow-runs; sluit en
+            heropen hem om de checks alsnog te laten draaien.
+
+  # zadctl: volgt de laatste release van RijksICTGilde/zad-cli. Versie plus
+  # SHA-256 per architectuur, uit de SHA256SUMS van dezelfde release.
+  zadctl-version:
+    name: zadctl-version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Determine latest zadctl release and compare
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$(grep -oE 'ZADCTL_VERSION=' Dockerfile | wc -l)" -ne 1 ]; then
+            echo "FOUT: verwacht precies één ZADCTL_VERSION-pin in de Dockerfile" >&2
+            exit 1
+          fi
+          # De hele waarde tot de spatie: een pin als 0.15.0-rc.1 telt zo niet als 0.15.0.
+          current=$(grep -oP 'ZADCTL_VERSION=\K[0-9]+\.[0-9]+\.[0-9]+(?= )' Dockerfile || true)
+          if [ -z "$current" ]; then
+            echo "FOUT: kon huidige ZADCTL_VERSION niet uit Dockerfile lezen (verwacht: X.Y.Z)" >&2
+            exit 1
+          fi
+          # Zie kubectl-version: ook zonder nieuwe versie, en op eigen namen.
+          declare -A pin
+          for arch in amd64 arm64; do
+            if [ "$(grep -oP "${arch}\\)\\s*ZADCTL_SHA=[a-f0-9]{64}(?![a-f0-9])" Dockerfile | wc -l)" -ne 1 ]; then
+              echo "FOUT: verwacht precies één ${arch}-SHA-pin voor zadctl in de Dockerfile" >&2
+              exit 1
+            fi
+            pin[$arch]=$(grep -oP "${arch}\\)\\s*ZADCTL_SHA=\\K[a-f0-9]{64}(?![a-f0-9])" Dockerfile)
+          done
+          if ! tag=$(gh api repos/RijksICTGilde/zad-cli/releases/latest --jq .tag_name); then
+            echo "FOUT: kon de laatste release van RijksICTGilde/zad-cli niet ophalen" >&2
+            exit 1
+          fi
+          # De tag komt uit een repository van derden en belandt in curl- en
+          # sed-argumenten; zie delta-version.
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "FOUT: onverwachte zadctl-tag '$tag' (verwacht: vX.Y.Z)" >&2
+            exit 1
+          fi
+          latest=${tag#v}
+          if ! sums=$(curl -fsSL "https://github.com/RijksICTGilde/zad-cli/releases/download/${tag}/SHA256SUMS"); then
+            echo "FOUT: kon SHA256SUMS van zadctl ${tag} niet ophalen" >&2
+            exit 1
+          fi
+          declare -A sha
+          for arch in amd64 arm64; do
+            bestand="zadctl_linux_${arch}.tar.gz"
+            sha[$arch]=$(awk -v f="$bestand" '$2 == f {print $1}' <<<"$sums")
+            if ! [[ "${sha[$arch]}" =~ ^[a-f0-9]{64}$ ]]; then
+              echo "FOUT: '${sha[$arch]}' is geen sha256 voor ${bestand} in SHA256SUMS" >&2
+              exit 1
+            fi
+          done
+          {
+            echo "current=$current"
+            echo "latest=$latest"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$current" = "$latest" ]; then
+            # Zie kubectl-version: ook de pins van de huidige versie toetsen.
+            for arch in amd64 arm64; do
+              if [ "${sha[$arch]}" != "${pin[$arch]}" ]; then
+                echo "FOUT: de ${arch}-SHA-pin van zadctl ${current} wijkt af van upstream (${sha[$arch]})" >&2
+                exit 1
+              fi
+            done
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Zie go-version: een lagere release wijst op een teruggezette feed.
+          if [ "$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -1)" = "$current" ]; then
+            echo "FOUT: zadctl ${latest} uit releases/latest is lager dan de pin ${current}" >&2
+            exit 1
+          fi
+          vervang="${GITHUB_WORKSPACE}/.github/scripts/vervang-pin.sh"
+          "$vervang" Dockerfile "ZADCTL_VERSION=$current" "ZADCTL_VERSION=$latest" 1
+          "$vervang" Dockerfile "ZADCTL_SHA=${pin[amd64]}" "ZADCTL_SHA=${sha[amd64]}" 1
+          "$vervang" Dockerfile "ZADCTL_SHA=${pin[arm64]}" "ZADCTL_SHA=${sha[arm64]}" 1
+          {
+            echo "changed=true"
+            echo "amd64=${sha[amd64]}"
+            echo "arm64=${sha[arm64]}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open auto-PR if zadctl changed
+        if: steps.compare.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          branch: deps/zadctl
+          delete-branch: true
+          commit-message: "chore(deps): bump zadctl naar ${{ steps.compare.outputs.latest }}"
+          title: "chore(deps): bump zadctl naar ${{ steps.compare.outputs.latest }}"
+          labels: dependencies
+          body: |
+            Nieuwe zadctl-release gedetecteerd op GitHub.
+
+            - **Oude versie:** `${{ steps.compare.outputs.current }}`
+            - **Nieuwe versie:** `${{ steps.compare.outputs.latest }}`
+            - **SHA amd64:** `${{ steps.compare.outputs.amd64 }}`
+            - **SHA arm64:** `${{ steps.compare.outputs.arm64 }}`
+            - **Release notes:** https://github.com/RijksICTGilde/zad-cli/releases/tag/v${{ steps.compare.outputs.latest }}
+
+            Verifieer lokaal met `INSTALL_OVERHEID_ZAD_ACTIONS=true docker compose build --no-cache` voor je merget.
+            Deze PR is door `GITHUB_TOKEN` geopend en start daardoor geen workflow-runs; sluit en
+            heropen hem om de checks alsnog te laten draaien.

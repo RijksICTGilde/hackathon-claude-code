@@ -20,9 +20,10 @@ Vaste technische idiomen blijven Engels en worden NIET vertaald: vendoring, pinn
 | `claude-sandbox/compose.yml` | Compose-service, volumes, capabilities voor de firewall |
 | `claude-sandbox/init-firewall.sh`, `entrypoint.sh` | Netwerkrestricties en containerstart |
 | `claude-sandbox/vendor/install-scripts/` | Gevendorde upstream install-scripts (byte-identiek) |
-| `claude-sandbox/docs/` | Opstarten/afsluiten, host-side agents |
+| `claude-sandbox/docs/` | Opstarten/afsluiten, handmatige verificatie van de hardening |
 | `oefeningen/`, `docs/verantwoording.md` | Deelnemersmateriaal en toetsing Overheidsbreed Standpunt Generatieve AI |
 | `.github/workflows/` | actionlint, build-image, check-upstream, release-sign, scorecard, scriptcontroles, shellcheck, trivy |
+| `.claude/skills/` | Projectskills voor het onderhoud van deze repo (niet in de image), zoals `/pr-reeks` |
 
 ## Commando's
 
@@ -41,11 +42,16 @@ Vanuit de repo-wortel, voor workflowwijzigingen:
 
 ```bash
 # shellcheck expliciet meegeven: zonder dat pad slaat actionlint de run-blokken stil over
-actionlint -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml .github/workflows/*.yaml
+actionlint -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml
 .github/scripts/test-valideer-trivyignore.sh  # fixtures van de suppressie-validatie (vereist yq)
 .github/scripts/test-vervang-pin.sh            # fixtures van de pin-vervanging
 .github/scripts/test-apt-upgrade-beschikbaar.sh # fixtures van de beschikbaarheidsvraag
 .github/scripts/test-check-upstream-jobs.sh    # fixtures van de wekelijkse versiejobs (vereist yq)
+.github/scripts/test-controleer-kubeconfig.sh  # fixtures van de kubeconfig-controle bij de start (vereist kubectl, jq)
+.github/scripts/test-zad-token.sh              # fixtures van het tokenscript van de zadctl-skill, met nep-curl (vereist jq)
+.github/scripts/test-controleer-verweesde-suppressies.sh   # fixtures van de controle op verweesde suppressies (vereist trivy, yq, jq)
+.github/scripts/test-controleer-suppressie-verwijzingen.sh # fixtures van de docs-markers naar suppressies (vereist yq, git)
+.github/scripts/controleer-suppressie-verwijzingen.sh      # elke docs-marker trivyignore: <id> <pad-of-purl> verwijst naar een bestaande regel (vereist yq, git)
 ```
 
 Bij wijziging in environment-variabelen moet het volume verwijderd en opnieuw aangemaakt worden; dat reset alle configuratie en data in de container.
@@ -55,9 +61,11 @@ Bij wijziging in environment-variabelen moet het volume verwijderd en opnieuw aa
 Twee mechanismen, allebei gericht op reproduceerbaarheid en een gereviewde upgrade in plaats van een stille:
 
 - **Vendoring** voor install-scripts. De Dockerfile `COPY`t uit `vendor/install-scripts/`, nooit een `curl | sh` naar upstream. Gevendorde bestanden blijven byte-identiek aan hun bron; geen eigen patches, anders loopt de herkomstcontrole vast en overschrijft de wekelijkse job je wijziging.
-- **Versie-pinning** voor binaries: exacte versie plus SHA-256, tenzij het install-script de binary zelf tegen een checksum van dezelfde release verifieert.
+- **Versie-pinning** voor binaries: exacte versie plus SHA-256, tenzij het install-script de binary zelf tegen een checksum van dezelfde release verifieert. Een Go-module die vanaf de bron gebouwd wordt (`functl`) pint op (pseudo-)versie plus h1-hash.
 
 `.github/workflows/check-upstream.yml` draait wekelijks en opent een PR per gedetecteerde wijziging. Kies per afhankelijkheid het juiste mechanisme: een ongeversioneerde upstream-URL wordt gevolgd via sha256-vergelijking; een per-tag gevendord script vereist een eigen release-tracking-job, omdat een tag-URL inhoudelijk nooit wijzigt.
+
+Een pin die bewust op een minor of major vastligt (`kubectl`, `helm`), volgt alleen releases binnen die lijn: de sprong naar een nieuwere lijn is een eigen afweging en geen auto-PR. Ziet de job een nieuwere lijn, dan meldt hij die. Pins die door verschillende jobs gebumpt worden, staan niet op aangrenzende regels, anders conflicteren hun auto-PR's.
 
 GitHub Actions worden op commit-SHA gepind, met de versie als comment erachter. Dependabot dekt Docker, GitHub Actions en pip — een GitHub-release-binary valt in geen enkel ecosysteem en heeft dus eigen tracking nodig.
 

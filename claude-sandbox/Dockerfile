@@ -1,4 +1,4 @@
-FROM debian:13.7-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
+FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 # Gebruik bash met -e, -u en pipefail zodat pipelines niet stil falen
 # (truncated download, HTTP-fouten na redirect, ongedefinieerde variabelen)
@@ -12,16 +12,14 @@ ARG INSTALL_OVERHEID_ZAD_ACTIONS=false
 ARG INSTALL_ANTHROPIC_PLUGINS=true
 ARG INSTALL_LOCAL_SKILLS=true
 ARG INSTALL_CAVEMAN=true
-ARG INSTALL_PODMAN=false
-ARG PODMAN_MULTIUID=false
 
 # Basis development tools en netwerk/security tools (geïnspireerd op de officiële devcontainer)
 # Let op: houd de tools-lijst in de README in sync bij wijzigingen
 #
-# De expansie van APT_UPGRADE_EPOCH hieronder is het cache-busting-mechanisme en
-# mag niet weg: zonder wijziging in dit commando komt `apt-get upgrade` uit de
-# layer cache en blijft hij op oude pakketversies staan, terwijl de digest-pin op
-# de base image Debians rebuilds niet volgt. De job apt-security-refresh in
+# APT_UPGRADE_EPOCH is het cache-busting-mechanisme: een nieuwe waarde
+# invalideert deze laag en elke RUN erna, zodat `apt-get upgrade` niet uit de
+# layer cache komt terwijl de digest-pin op de base image Debians rebuilds niet
+# volgt. De echo zet de epoch in de build-log. De job apt-security-refresh in
 # check-upstream.yml bumpt de waarde.
 #
 # De upgrade zit bewust in deze eerste apt-laag en niet in een eigen laag
@@ -29,7 +27,7 @@ ARG PODMAN_MULTIUID=false
 # alles hierna opnieuw bouwt — ook de plugin-installs, die niet gepind zijn en
 # dus opnieuw resolven — en dat elke gebruiker alles boven de base-laag opnieuw
 # ophaalt.
-ARG APT_UPGRADE_EPOCH=2026-11-05
+ARG APT_UPGRADE_EPOCH=2026-12-07
 RUN echo "apt-upgrade epoch: ${APT_UPGRADE_EPOCH}" && \
     apt-get update && \
     apt-get upgrade -y && \
@@ -58,6 +56,7 @@ RUN echo "apt-upgrade epoch: ${APT_UPGRADE_EPOCH}" && \
     openssh-client \
     file \
     xz-utils \
+    libatomic1 \
     python3 \
     python3-pip \
     python3-venv \
@@ -66,12 +65,13 @@ RUN echo "apt-upgrade epoch: ${APT_UPGRADE_EPOCH}" && \
 # Node.js LTS officiële binary (amd64 + arm64); SHAs uit nodejs.org/dist pinnen voor supply-chain integriteit
 # Versie + SHAs worden wekelijks gemonitord door .github/workflows/check-upstream.yml
 # (opent automatisch een PR zodra er een nieuwere LTS-release is).
+# De binary linkt tegen libatomic.so.1; libatomic1 staat daarom in de apt-laag hierboven.
 # Let op: houd versie in de README tools-tabel in sync
-RUN NODE_VERSION=v24.22.1 && \
+RUN NODE_VERSION=v26.14.0 && \
     ARCH=$(dpkg --print-architecture) && \
     case "$ARCH" in \
-      amd64) NODE_ARCH=x64;   SHA=6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6 ;; \
-      arm64) NODE_ARCH=arm64; SHA=dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca336e ;; \
+      amd64) NODE_ARCH=x64;   SHA=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1 ;; \
+      arm64) NODE_ARCH=arm64; SHA=99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b ;; \
       *) echo "FOUT: Node.js niet beschikbaar voor architectuur '$ARCH'" >&2; exit 1 ;; \
     esac && \
     curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" -o /tmp/node.tar.xz && \
@@ -91,7 +91,7 @@ RUN NODE_VERSION=v24.22.1 && \
 # Blijf op dezelfde major als de gebundelde npm: een major-bump hoort een eigen
 # afweging te zijn, niet een bijvangst van een security-fix.
 # Versie wordt wekelijks gemonitord door .github/workflows/check-upstream.yml.
-RUN NPM_VERSION=11.21.1 && \
+RUN NPM_VERSION=11.21.3 && \
     npm install -g "npm@${NPM_VERSION}" --no-audit --no-fund && \
     actual=$(npm --version) && \
     { [[ "$actual" == "${NPM_VERSION}" ]] || { echo "FOUT: npm-versie '$actual' != verwacht '${NPM_VERSION}'" >&2; exit 1; }; }
@@ -101,17 +101,42 @@ RUN NPM_VERSION=11.21.1 && \
 # (opent automatisch een PR zodra er een nieuwere release op dandavison/delta is).
 # Dit pakket komt met `dpkg -i` binnen, niet uit apt: de wekelijkse verversing
 # van de apt-laag kan het dus niet bewegen en laat het buiten de weging.
-RUN DELTA_VERSION=0.20.1 && \
+RUN DELTA_VERSION=0.23.0 && \
     ARCH=$(dpkg --print-architecture) && \
     case "$ARCH" in \
-      amd64) SHA=0683067a4cbbcc19b9fd2841253131d1b37ccfa724725098d811d4d0d9fcc25b ;; \
-      arm64) SHA=6e08b734d611037eb9eb5db883cab7ac0a089216a9efdc1d2caac44319029c28 ;; \
+      amd64) SHA=ad34d2e79d11c4f4e89e2546d206b47c8eaac99c23ce0904ad528c84ae2b40cc ;; \
+      arm64) SHA=6db982b99bbd726260944dc7b1905213eb3ceb8909e6d05447d5f4220297b82b ;; \
       *) echo "FOUT: git-delta niet beschikbaar voor architectuur '$ARCH'" >&2; exit 1 ;; \
     esac && \
     curl -fsSL "https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/git-delta_${DELTA_VERSION}_${ARCH}.deb" -o /tmp/git-delta.deb && \
     echo "$SHA  /tmp/git-delta.deb" | sha256sum -c - && \
     dpkg -i /tmp/git-delta.deb && \
     rm /tmp/git-delta.deb
+
+# Eclipse JDT Language Server: het programma dat de jdtls-lsp-plugin start; de
+# plugin zelf is alleen configuratie. Zelfde voorwaarde als die plugin.
+# Architectuuronafhankelijk (jars plus een Python-launcher), dus één SHA. Java
+# 25+ is pas nodig bij het starten, niet bij de installatie. Onder /opt en niet
+# in /home/claude, zodat een bump geen volume-recreate vraagt. De tarball zet
+# setgid op zijn mappen; GNU chmod laat dat bij symbolische modes staan, vandaar
+# de expliciete `ug-s`.
+# Versie, build en SHA worden wekelijks gemonitord door
+# .github/workflows/check-upstream.yml (jdtls-version).
+RUN if [ "$INSTALL_JVM" = "true" ] && [ "$INSTALL_ANTHROPIC_PLUGINS" = "true" ]; then \
+      JDTLS_VERSION=1.63.0 && \
+      JDTLS_BUILD=202610191322 && \
+      JDTLS_SHA256=b1f2abe0b3cccb462cf64fb4a5587c7d09df60cf8be7748b152cbd89d018bdc4 && \
+      curl -fsSL "https://download.eclipse.org/jdtls/milestones/${JDTLS_VERSION}/jdt-language-server-${JDTLS_VERSION}-${JDTLS_BUILD}.tar.gz" -o /tmp/jdtls.tar.gz && \
+      echo "${JDTLS_SHA256}  /tmp/jdtls.tar.gz" | sha256sum -c - && \
+      mkdir -p /opt/jdtls && \
+      tar -xzf /tmp/jdtls.tar.gz -C /opt/jdtls --no-same-owner && \
+      chmod -R u=rwX,go=rX,ug-s /opt/jdtls && \
+      rm /tmp/jdtls.tar.gz && \
+      ln -s /opt/jdtls/bin/jdtls /usr/local/bin/jdtls && \
+      command -v jdtls >/dev/null; \
+    else \
+      echo "INFO: jdtls overgeslagen (INSTALL_JVM='$INSTALL_JVM', INSTALL_ANTHROPIC_PLUGINS='$INSTALL_ANTHROPIC_PLUGINS' — beide moeten 'true' zijn)"; \
+    fi
 
 # Non-root user aanmaken
 RUN useradd -m -s /bin/zsh claude
@@ -216,14 +241,14 @@ RUN case "$INSTALL_CAVEMAN" in \
     esac
 
 # rtk (reduce token use) via gevendord install-script (vendor/install-scripts/rtk.sh,
-# afkomstig van https://raw.githubusercontent.com/rtk-ai/rtk/v1.1.0/install.sh).
+# afkomstig van https://raw.githubusercontent.com/rtk-ai/rtk/v1.3.0/install.sh).
 # Updates komen via .github/workflows/check-upstream.yml (wekelijkse PR bij upstream-diff).
 # RTK_VERSION pint de binary; zonder pin volgt de installer 'latest' en is de
 # image niet reproduceerbaar. Geen losse SHA-pin zoals bij Node.js en git-delta:
 # het script verifieert de binary tegen de checksums.txt van dezelfde release.
 COPY --chown=claude:claude vendor/install-scripts/rtk.sh /tmp/rtk-install.sh
 RUN case "$INSTALL_RTK" in \
-      true) RTK_VERSION=v1.1.0 sh /tmp/rtk-install.sh && \
+      true) RTK_VERSION=v1.3.0 sh /tmp/rtk-install.sh && \
             rm /tmp/rtk-install.sh && \
             command -v rtk >/dev/null && \
             rtk init -g --auto-patch ;; \
@@ -266,11 +291,21 @@ RUN chmod +x /usr/local/bin/init-firewall.sh
 # betekent staat in ADR 0001 §2.2.2 "Single-uid default, multi-uid opt-in".
 # (Geen inline `#`-comments in de RUN: in een `\`-gecontinueerde RUN is dat
 # fragiel over Docker-builders heen.)
+#
+# podman-docker geeft een `docker`-commando, voor scripts en Justfiles die
+# `docker build` aanroepen. /etc/containers/nodocker zet de melding uit die het
+# anders bij elke aanroep geeft.
+#
+# De ARG's staan direct boven deze laag: een build-arg invalideert elke RUN na
+# zijn declaratie, dus zo bouwt een flip alleen deze laag en wat erna komt opnieuw.
+ARG INSTALL_PODMAN=false
+ARG PODMAN_MULTIUID=false
 RUN case "$INSTALL_PODMAN" in \
       true) apt-get update && \
             apt-get install -y --no-install-recommends \
-              podman uidmap passt slirp4netns && \
+              podman podman-docker uidmap passt slirp4netns && \
             apt-get clean && rm -rf /var/lib/apt/lists/* && \
+            touch /etc/containers/nodocker && \
             { sed -i '/^claude:/d' /etc/subuid /etc/subgid 2>/dev/null || true ; } && \
             case "$PODMAN_MULTIUID" in \
               true) echo "claude:100000:65536" >> /etc/subuid && \
@@ -280,6 +315,327 @@ RUN case "$INSTALL_PODMAN" in \
             esac ;; \
       false) echo "INFO: INSTALL_PODMAN=false — rootless Podman overgeslagen" ;; \
       *) echo "FOUT: INSTALL_PODMAN='$INSTALL_PODMAN' is ongeldig (verwacht: 'true' of 'false')" >&2; exit 1 ;; \
+    esac
+
+# Optioneel: OpenSSH-server zodat GitKraken Kepler via SSH een agent-sessie ín
+# deze sandbox kan draaien. Default uit. Bediening, beperkingen en de Kepler-bug
+# waarvoor hieronder een workaround staat: README-sectie "Kepler (SSH-remote)".
+# Let op: houd de README-tools-tabel + Kepler-sectie in sync.
+#
+# Na de podman-laag, met de ARG direct erboven (zie daar), zodat een flip van
+# INSTALL_SSHD de podman-laag in de cache laat. Vóór de setuid-strip, zodat die
+# ook over de openssh-bestanden gaat.
+#
+# Geen host-keys in de image (ADR 0001 §2.3.4); entrypoint-root.sh maakt ze bij
+# eerste start op het volume. De `rm` is nodig omdat Debians
+# openssh-server-postinst er zelf drie aanmaakt tijdens de apt-install.
+#
+# PATH-fix in zshenv: een non-interactieve SSH-sessie erft de Docker `ENV PATH`
+# niet, dus `claude` in ~/.local/bin zou "command not found" geven. zsh is de
+# login-shell van `claude` en sourcet zshenv altijd, ook bij `zsh -c`.
+#
+# Ciphers wel gepind, KexAlgorithms bewust niet: de default-kexlijst begint met
+# de post-quantum hybride uit OpenSSH 10, en vastpinnen op curve25519 zou een
+# downgrade zijn. De MACs-regel is een vangnet: bij deze AEAD-only cipherlijst
+# onderhandelt OpenSSH sowieso geen aparte MAC, maar hij vangt een latere
+# cipher-wijziging af.
+#
+# PermitOpen houdt `-L` binnen de container; zonder die regel reikt een forward
+# tot alles wat de firewall doorlaat, inclusief de docker-gateway. Alle drie de
+# loopback-vormen, want sshd vergelijkt de bestemming letterlijk: een client die
+# `127.0.0.1` stuurt matcht niet op `localhost`.
+#
+# PerSourcePenalties uit: achter een NAT/port-forward deelt elke client één
+# bron-IP, en Keplers kortlevende tunnel-connecties tellen als afgebroken
+# sessies — die straf zou dus alle clients treffen. LoginGraceTime/MaxAuthTries
+# dekken de DoS-hoek af. Volledige afweging: README 'Kepler (SSH-remote)'.
+#
+# `sshd -t`/`sshd -T` in dezelfde laag: zonder die controle levert een niet-
+# toegepaste drop-in (Include weg, optie onbekend in deze OpenSSH) een groene
+# build met stil uitgevallen hardening. De lus noemt de ontbrekende directive bij
+# naam; een kale exit-code laat de bouwer raden welke het was. De controle draait tegen het echte
+# HostKey-pad — met `sshd -h` erlangs zou sshd de config-HostKey er alleen bij
+# nemen en per aanroep een ERROR-regel over de ontbrekende sleutel printen. De
+# wegwerpsleutel verdwijnt weer in dezelfde laag.
+ARG INSTALL_SSHD=false
+RUN case "$INSTALL_SSHD" in \
+      true) apt-get update && \
+            apt-get install -y --no-install-recommends openssh-server && \
+            apt-get clean && rm -rf /var/lib/apt/lists/* && \
+            rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub && \
+            mkdir -p /run/sshd && \
+            printf '%s\n' \
+              'PasswordAuthentication no' \
+              'KbdInteractiveAuthentication no' \
+              'PermitEmptyPasswords no' \
+              'HostbasedAuthentication no' \
+              'IgnoreRhosts yes' \
+              'PubkeyAuthentication yes' \
+              'AuthenticationMethods publickey' \
+              'PermitRootLogin no' \
+              'AllowUsers claude' \
+              'PermitUserEnvironment no' \
+              'PermitUserRC no' \
+              'AuthorizedKeysFile .ssh/authorized_keys' \
+              'X11Forwarding no' \
+              'AllowAgentForwarding no' \
+              'AllowStreamLocalForwarding no' \
+              'AllowTcpForwarding local' \
+              'PermitOpen localhost:* 127.0.0.1:* [::1]:*' \
+              'GatewayPorts no' \
+              'PermitTunnel no' \
+              'LogLevel VERBOSE' \
+              'LoginGraceTime 30' \
+              'MaxAuthTries 3' \
+              'ClientAliveInterval 300' \
+              'ClientAliveCountMax 2' \
+              'Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com' \
+              'MACs hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com' \
+              'RequiredRSASize 3072' \
+              'PidFile /run/sshd.pid' \
+              'PerSourcePenalties no' \
+              'HostKey /home/claude/.ssh-host/ssh_host_ed25519_key' \
+              > /etc/ssh/sshd_config.d/kepler.conf && \
+            printf '\ncase ":$PATH:" in *:/home/claude/.local/bin:*) ;; *) export PATH="/home/claude/.local/bin:$PATH" ;; esac\n' \
+              >> /etc/zsh/zshenv && \
+            printf '\n# Kepler tunnel-race workaround — zie README "Kepler (SSH-remote)".\nif [[ ! -o interactive && -n "$SSH_CONNECTION" && $SHLVL -eq 1 ]]; then sleep 0.4; fi\n' \
+              >> /etc/zsh/zprofile && \
+            mkdir -p /home/claude/.ssh-host && \
+            ssh-keygen -q -t ed25519 -N '' -f /home/claude/.ssh-host/ssh_host_ed25519_key && \
+            sshd -t && \
+            effective="$(sshd -T)" && \
+            # `-i` op de grep hieronder: `sshd -T` dumpt de sleutelnamen vandaag in
+            # lowercase, maar dat is geen toegezegd formaat. Zou een latere versie
+            # er mixed case van maken, dan faalt de build met de melding dat de
+            # drop-in niet toegepast is, wat de verkeerde kant op wijst. De -i
+            # kost hier niets: geen van deze waarden onderscheidt zich op casing.
+            for d in 'passwordauthentication no' 'permitrootlogin no' \
+                     'allowagentforwarding no' 'allowtcpforwarding local' \
+                     'permitopen localhost:* 127.0.0.1:* [::1]:*' \
+                     'allowusers claude' 'pidfile /run/sshd.pid' \
+                     'authorizedkeysfile .ssh/authorized_keys' \
+                     'requiredrsasize 3072' 'loglevel VERBOSE'; do \
+              grep -qixF "$d" <<<"$effective" || \
+                { echo "FOUT: '$d' staat niet in de effectieve sshd-config — de drop-in is niet toegepast" >&2; exit 1; }; \
+            done && \
+            rm -rf /home/claude/.ssh-host ;; \
+      false) echo "INFO: INSTALL_SSHD=false — OpenSSH-server overgeslagen" ;; \
+      *) echo "FOUT: INSTALL_SSHD='$INSTALL_SSHD' is ongeldig (verwacht: 'true' of 'false')" >&2; exit 1 ;; \
+    esac
+
+# Vangnet op de invariant hierboven: de wegwerpsleutel van de configcontrole
+# hoort in dezelfde laag opgeruimd te zijn. Herordent iemand die keten, dan komt
+# er stil weer privésleutelmateriaal in de image te staan.
+RUN test ! -e /home/claude/.ssh-host
+
+# Optioneel: alles voor het werken met Fundament, in drie lagen: Go en functl,
+# kubectl en helm, en just. Default uit. Houd in sync: de build-arg in
+# compose.yml, de tools-tabel in README.md, de toelichting bij INSTALL_FUNDAMENT
+# in .env.sample, de tabel 'Optionele componenten' in
+# docs/opstarten-en-afsluiten.md, en docs/fundament.md.
+#
+# De ARG staat boven de eerste van de drie lagen en niet bovenaan: elke RUN na een
+# ARG krijgt hem mee, dus een flip zou anders alle lagen hierboven opnieuw laten
+# bouwen. Drie lagen in plaats van één, zodat een bump van één pin de lagen
+# ervóór in de cache laat.
+ARG INSTALL_FUNDAMENT=false
+
+# Go en functl, voor het ontwikkelen van Fundament-plug-ins.
+#
+# Go en functl worden wekelijks gemonitord door .github/workflows/check-upstream.yml
+# (jobs go-version en functl-version). De functl-pins staan na de
+# architectuurkeuze en niet naast GO_VERSION: aangrenzende regels laten de twee
+# auto-PR's met elkaar conflicteren.
+#
+# Go komt als officiële tarball op versie plus SHA-256 per architectuur. De
+# versie is minstens de `go`-regel in de go.mod van Fundament. GOTOOLCHAIN=local staat
+# in $GOROOT/go.env en niet als ENV, zodat hij ook geldt in SSH-sessies; anders
+# haalt Go bij een hogere `go`-regel zelf een andere toolchain op, buiten deze
+# pin om. sed slaagt ook als het patroon ontbreekt, vandaar de controle erna.
+# Telemetry gaat uit vóór de eerste go-aanroep: elke aanroep start anders een
+# los proces dat na de opruiming nog in /root/.config kan schrijven.
+#
+# functl wordt vanaf de bron gebouwd. Upstream publiceert alleen een rolling
+# release waarvan de assets bij elke push vervangen worden; een SHA-pin daarop
+# breekt de build bij de eerstvolgende upstream-push. De pseudo-versie legt de
+# commit vast, de h1-hash de inhoud van de module. functl wordt gebouwd als
+# hoofdmodule met -mod=readonly: dan toetst Go elke dependency aan de go.sum
+# van Fundament, die onder die h1-hash valt. `go install pkg@versie` leest die
+# go.sum niet. De versie-stempel is de pseudo-versie, zodat `functl version`
+# direct als `--sdk-version` bruikbaar is.
+#
+# `functl version` draait als nobody, zonder capabilities en met no_new_privs:
+# het is upstream-code, en de setuid-strip komt pas na deze laag. Wat nobody in
+# /tmp of /var/tmp achterlaat, zou in de image belanden.
+#
+# Symlinks in /usr/local/bin in plaats van een ENV PATH: een non-interactieve
+# SSH-sessie erft de Docker-ENV niet.
+RUN case "$INSTALL_FUNDAMENT" in \
+      true) GO_VERSION=1.27.4 && \
+            ARCH=$(dpkg --print-architecture) && \
+            case "$ARCH" in \
+              amd64) GO_SHA=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 ;; \
+              arm64) GO_SHA=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92 ;; \
+              *) echo "FOUT: Go niet beschikbaar voor architectuur '$ARCH'" >&2; exit 1 ;; \
+            esac && \
+            FUNCTL_VERSION=v0.0.0-20261207144326-2d0704d7abb6 && \
+            FUNCTL_H1=h1:3Br8fk+fuAhzQa3N8JizwIE42/mTNDcphmXrLIji8Gs= && \
+            curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz" -o /tmp/go.tar.gz && \
+            echo "$GO_SHA  /tmp/go.tar.gz" | sha256sum -c - && \
+            tar -xzf /tmp/go.tar.gz -C /usr/local && \
+            rm /tmp/go.tar.gz && \
+            sed -i -e 's/^GOTOOLCHAIN=auto$/GOTOOLCHAIN=local/' \
+                   -e 's/^# Automatically download newer toolchains as directed by go.mod files.$/# De sandbox pint Go; een andere toolchain ophalen staat uit./' \
+                   /usr/local/go/go.env && \
+            ln -s /usr/local/go/bin/go /usr/local/bin/go && \
+            ln -s /usr/local/go/bin/gofmt /usr/local/bin/gofmt && \
+            go telemetry off && \
+            actual=$(go env GOVERSION) && \
+            { [[ "$actual" == "go${GO_VERSION}" ]] || { echo "FOUT: go-versie '$actual' != verwacht 'go${GO_VERSION}'" >&2; exit 1; }; } && \
+            actual=$(env -u GOTOOLCHAIN go env GOTOOLCHAIN) && \
+            { [[ "$actual" == "local" ]] || { echo "FOUT: GOTOOLCHAIN in go.env is '$actual', verwacht 'local'" >&2; exit 1; }; } && \
+            export GOPATH=/tmp/gobuild GOCACHE=/tmp/gocache GOFLAGS=-modcacherw && \
+            info=$(cd /tmp && go mod download -json "github.com/fundament-oss/fundament@${FUNCTL_VERSION}") && \
+            actual=$(jq -r .Sum <<<"$info") && \
+            { [[ "$actual" == "${FUNCTL_H1}" ]] || { echo "FOUT: fundament ${FUNCTL_VERSION} heeft hash '$actual', verwacht '${FUNCTL_H1}'" >&2; exit 1; }; } && \
+            (cd "$(jq -r .Dir <<<"$info")" && \
+              go build -mod=readonly -trimpath \
+                -ldflags "-s -w -X github.com/fundament-oss/fundament/functl/pkg/cli.version=${FUNCTL_VERSION}" \
+                -o /usr/local/bin/functl ./functl/cmd/functl) && \
+            mkdir /tmp/functl-home && chown 65534:65534 /tmp/functl-home && \
+            actual=$(HOME=/tmp/functl-home setpriv --reuid=65534 --regid=65534 --clear-groups \
+                       --no-new-privs --inh-caps=-all --bounding-set=-all functl version) && \
+            { [[ "$actual" == "${FUNCTL_VERSION}" ]] || { echo "FOUT: functl-versie '$actual' != verwacht '${FUNCTL_VERSION}'" >&2; exit 1; }; } && \
+            rm -rf /tmp/gobuild /tmp/gocache /tmp/functl-home /root/.config/go && \
+            { [ ! -d /root/.config ] || rmdir --ignore-fail-on-non-empty /root/.config; } && \
+            { [ ! -e /root/.config/go ] || { echo "FOUT: Go-config blijft achter in /root/.config/go" >&2; exit 1; }; } && \
+            left=$(find /tmp /var/tmp -mindepth 1 -user 65534 -print -quit) && \
+            { [ -z "$left" ] || { echo "FOUT: functl liet bestanden achter, onder meer $left" >&2; exit 1; }; } ;; \
+      false) echo "INFO: INSTALL_FUNDAMENT=false — Go en functl overgeslagen" ;; \
+      *) echo "FOUT: INSTALL_FUNDAMENT='$INSTALL_FUNDAMENT' is ongeldig (verwacht: 'true' of 'false')" >&2; exit 1 ;; \
+    esac
+
+# kubectl en helm, voor Helm-charts en een cluster buiten de container
+# (docs/kubernetes.md).
+#
+# kubectl werkt met een API-server van één minor-versie lager of hoger. De minor
+# volgt dus de clusterversie van Fundament, niet de nieuwste kubectl: de
+# clusters van het fieldlab draaien 1.36, en 1.36 dekt 1.35 tot en met 1.37.
+#
+# De versiecontrole draait als nobody, zonder capabilities en met no_new_privs:
+# het is upstream-code, en de setuid-strip komt pas na deze laag. De tijdelijke
+# HOME vangt config en cache die de tools eventueel schrijven; wat nobody elders
+# achterlaat, zou in de image belanden.
+#
+# check-upstream.yml volgt de pins wekelijks (jobs kubectl-version en
+# helm-version). Elke tool heeft een eigen blok, met regels ertussen die geen
+# van beide jobs wijzigt: bij aangrenzende regels conflicteren hun auto-PR's.
+RUN case "$INSTALL_FUNDAMENT" in \
+      true) ARCH=$(dpkg --print-architecture) && \
+            KUBECTL_VERSION=v1.36.7 && \
+            case "$ARCH" in \
+              amd64) KUBECTL_SHA=b08f96b43904747897fe569b3c51056b00ddfc67847f6db1bf9fe0c9583a2d26 ;; \
+              arm64) KUBECTL_SHA=4e83edb4cc75beae9dc7cfb42be71899d5397a7b6a2384fbe1ae163d4f544aaf ;; \
+              *) echo "FOUT: kubectl niet beschikbaar voor architectuur '$ARCH'" >&2; exit 1 ;; \
+            esac && \
+            curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${ARCH}/kubectl" -o /tmp/kubectl && \
+            echo "$KUBECTL_SHA  /tmp/kubectl" | sha256sum -c - && \
+            install -m 0755 /tmp/kubectl /usr/local/bin/kubectl && \
+            HELM_VERSION=v4.3.3 && \
+            case "$ARCH" in \
+              amd64) HELM_SHA=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656 ;; \
+              arm64) HELM_SHA=4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637 ;; \
+              *) echo "FOUT: helm niet beschikbaar voor architectuur '$ARCH'" >&2; exit 1 ;; \
+            esac && \
+            curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-${ARCH}.tar.gz" -o /tmp/helm.tar.gz && \
+            echo "$HELM_SHA  /tmp/helm.tar.gz" | sha256sum -c - && \
+            mkdir /tmp/helm && \
+            tar -xzf /tmp/helm.tar.gz -C /tmp/helm "linux-${ARCH}/helm" && \
+            install -m 0755 "/tmp/helm/linux-${ARCH}/helm" /usr/local/bin/helm && \
+            rm -rf /tmp/kubectl /tmp/helm.tar.gz /tmp/helm && \
+            mkdir /tmp/k8s-home && chown 65534:65534 /tmp/k8s-home && \
+            als_nobody() { HOME=/tmp/k8s-home setpriv --reuid=65534 --regid=65534 --clear-groups \
+                             --no-new-privs --inh-caps=-all --bounding-set=-all "$@"; } && \
+            actual=$(als_nobody kubectl version --client -o json | jq -r .clientVersion.gitVersion) && \
+            { [[ "$actual" == "${KUBECTL_VERSION}" ]] || { echo "FOUT: kubectl-versie '$actual' != verwacht '${KUBECTL_VERSION}'" >&2; exit 1; }; } && \
+            actual=$(als_nobody helm version --template '{{.Version}}') && \
+            { [[ "$actual" == "${HELM_VERSION}" ]] || { echo "FOUT: helm-versie '$actual' != verwacht '${HELM_VERSION}'" >&2; exit 1; }; } && \
+            rm -rf /tmp/k8s-home && \
+            left=$(find / /tmp /var/tmp /run/lock -xdev \( -path /proc -o -path /sys \) -prune -o -user 65534 -print -quit) && \
+            { [ -z "$left" ] || { echo "FOUT: kubectl of helm liet bestanden achter, onder meer $left" >&2; exit 1; }; } ;; \
+      false) echo "INFO: INSTALL_FUNDAMENT=false — kubectl en helm overgeslagen" ;; \
+      *) echo "FOUT: INSTALL_FUNDAMENT='$INSTALL_FUNDAMENT' is ongeldig (verwacht: 'true' of 'false')" >&2; exit 1 ;; \
+    esac
+
+# just: een plug-in uit `functl plugin create` bouwt en test met just. De versie
+# is gelijk aan die in de mise.toml die de gepinde functl schrijft; de job
+# just-version in check-upstream.yml houdt dat zo. Officiële release-asset op
+# versie plus SHA-256 per architectuur; de versiecontrole draait als nobody,
+# zoals in de laag hierboven.
+#
+# skaffold uit diezelfde mise.toml zit er niet in: de scaffold gebruikt hem
+# alleen voor `functl plugin dev`, tegen een lokaal k3d-cluster dat niet in de
+# sandbox draait.
+RUN case "$INSTALL_FUNDAMENT" in \
+      true) JUST_VERSION=1.42.4 && \
+            ARCH=$(dpkg --print-architecture) && \
+            case "$ARCH" in \
+              amd64) JUST_SHA=678efc1cfbd5fa5a88375daa7e2f3864a049d6d63a0296df925a2ae5f516cb56; JUST_TRIPLE=x86_64-unknown-linux-musl ;; \
+              arm64) JUST_SHA=beb35a4ed1208ffbb0fef26042c65875759a5358b9ee1a7856dec8490dfd4aca; JUST_TRIPLE=aarch64-unknown-linux-musl ;; \
+              *) echo "FOUT: just niet beschikbaar voor architectuur '$ARCH'" >&2; exit 1 ;; \
+            esac && \
+            curl -fsSL "https://github.com/casey/just/releases/download/${JUST_VERSION}/just-${JUST_VERSION}-${JUST_TRIPLE}.tar.gz" -o /tmp/just.tar.gz && \
+            echo "$JUST_SHA  /tmp/just.tar.gz" | sha256sum -c - && \
+            mkdir /tmp/just && \
+            tar -xzf /tmp/just.tar.gz -C /tmp/just just && \
+            install -m 0755 /tmp/just/just /usr/local/bin/just && \
+            rm -rf /tmp/just.tar.gz /tmp/just && \
+            mkdir /tmp/just-home && chown 65534:65534 /tmp/just-home && \
+            actual=$(HOME=/tmp/just-home setpriv --reuid=65534 --regid=65534 --clear-groups \
+                       --no-new-privs --inh-caps=-all --bounding-set=-all just --version) && \
+            { [[ "$actual" == "just ${JUST_VERSION}" ]] || { echo "FOUT: just-versie '$actual' != verwacht 'just ${JUST_VERSION}'" >&2; exit 1; }; } && \
+            rm -rf /tmp/just-home && \
+            left=$(find / /tmp /var/tmp /run/lock -xdev \( -path /proc -o -path /sys \) -prune -o -user 65534 -print -quit) && \
+            { [ -z "$left" ] || { echo "FOUT: just liet bestanden achter, onder meer $left" >&2; exit 1; }; } ;; \
+      false) echo "INFO: INSTALL_FUNDAMENT=false — just overgeslagen" ;; \
+      *) echo "FOUT: INSTALL_FUNDAMENT='$INSTALL_FUNDAMENT' is ongeldig (verwacht: 'true' of 'false')" >&2; exit 1 ;; \
+    esac
+
+# zadctl, de CLI van ZAD, hoort bij dezelfde keuze als de zad-actions-plugin.
+# Officiële release-asset op versie plus SHA-256 per architectuur; de job
+# zadctl-version in check-upstream.yml volgt de releases. Staat laat in de
+# Dockerfile, zodat een bump de lagen hierboven in de cache laat. Houd in sync: de
+# tools-tabel, de pinning-alinea en de check-upstream-lijst in README.md, de
+# toelichting bij INSTALL_OVERHEID_ZAD_ACTIONS in .env.sample en de tabel
+# 'Optionele componenten' in docs/opstarten-en-afsluiten.md.
+#
+# De onefile-binary pakt zich bij de eerste start uit in ~/.cache of $TMPDIR. De
+# versiecontrole draait daarom als nobody met een wegwerp-HOME en -TMPDIR; de find
+# borgt dat er niets in de image achterblijft.
+RUN case "$INSTALL_OVERHEID_ZAD_ACTIONS" in \
+      true) ZADCTL_VERSION=0.14.1 && \
+            ARCH=$(dpkg --print-architecture) && \
+            case "$ARCH" in \
+              amd64) ZADCTL_SHA=65a0f0f6b9e518d00ec217db2703509fff6c3a9ddc94d570bcd3e46fbbe9b70c ;; \
+              arm64) ZADCTL_SHA=174d56cbfe8aeb825261c1e3ac0f8645ccbb8d0e71f63d1433dac33ac1bfef7c ;; \
+              *) echo "FOUT: zadctl niet beschikbaar voor architectuur '$ARCH'" >&2; exit 1 ;; \
+            esac && \
+            curl -fsSL "https://github.com/RijksICTGilde/zad-cli/releases/download/v${ZADCTL_VERSION}/zadctl_linux_${ARCH}.tar.gz" -o /tmp/zadctl.tar.gz && \
+            echo "$ZADCTL_SHA  /tmp/zadctl.tar.gz" | sha256sum -c - && \
+            mkdir /tmp/zadctl && \
+            tar -xzf /tmp/zadctl.tar.gz -C /tmp/zadctl zadctl && \
+            install -m 0755 /tmp/zadctl/zadctl /usr/local/bin/zadctl && \
+            rm -rf /tmp/zadctl.tar.gz /tmp/zadctl && \
+            mkdir /tmp/zadctl-home && chown 65534:65534 /tmp/zadctl-home && \
+            actual=$(cd /tmp/zadctl-home && HOME=/tmp/zadctl-home TMPDIR=/tmp/zadctl-home \
+                       setpriv --reuid=65534 --regid=65534 --clear-groups \
+                       --no-new-privs --inh-caps=-all --bounding-set=-all zadctl --version) && \
+            { [[ "$actual" == "zadctl ${ZADCTL_VERSION}" ]] || { echo "FOUT: zadctl-versie '$actual' != verwacht 'zadctl ${ZADCTL_VERSION}'" >&2; exit 1; }; } && \
+            rm -rf /tmp/zadctl-home && \
+            left=$(find / /tmp /var/tmp /run/lock -xdev \( -path /proc -o -path /sys \) -prune -o -user 65534 -print -quit) && \
+            { [ -z "$left" ] || { echo "FOUT: zadctl liet bestanden achter, onder meer $left" >&2; exit 1; }; } ;; \
+      false) echo "INFO: INSTALL_OVERHEID_ZAD_ACTIONS=false — zadctl overgeslagen" ;; \
+      *) echo "FOUT: INSTALL_OVERHEID_ZAD_ACTIONS='$INSTALL_OVERHEID_ZAD_ACTIONS' is ongeldig (verwacht: 'true' of 'false')" >&2; exit 1 ;; \
     esac
 
 # Strip setuid/setgid-bits, behalve newuidmap/newgidmap die rootless podman nodig
@@ -319,7 +675,8 @@ USER root
 # COPY landt sowieso als root:root; de chmod doen we expliciet.
 COPY entrypoint-root.sh /opt/entrypoint-root.sh
 COPY entrypoint.sh /opt/entrypoint.sh
-RUN chmod 0755 /opt/entrypoint-root.sh /opt/entrypoint.sh
+COPY controleer-kubeconfig.sh /opt/controleer-kubeconfig.sh
+RUN chmod 0755 /opt/entrypoint-root.sh /opt/entrypoint.sh /opt/controleer-kubeconfig.sh
 
 # Vangnet tegen de footgun hierboven: wie per ongeluk als root de container in
 # exec't, krijgt het te zien in plaats van ongemerkt als root te werken en
