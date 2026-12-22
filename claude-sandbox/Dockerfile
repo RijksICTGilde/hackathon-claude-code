@@ -27,7 +27,7 @@ ARG INSTALL_CAVEMAN=true
 # alles hierna opnieuw bouwt — ook de plugin-installs, die niet gepind zijn en
 # dus opnieuw resolven — en dat elke gebruiker alles boven de base-laag opnieuw
 # ophaalt.
-ARG APT_UPGRADE_EPOCH=2026-12-07
+ARG APT_UPGRADE_EPOCH=2026-12-21
 RUN echo "apt-upgrade epoch: ${APT_UPGRADE_EPOCH}" && \
     apt-get update && \
     apt-get upgrade -y && \
@@ -478,8 +478,8 @@ RUN case "$INSTALL_FUNDAMENT" in \
               arm64) GO_SHA=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb ;; \
               *) echo "FOUT: Go niet beschikbaar voor architectuur '$ARCH'" >&2; exit 1 ;; \
             esac && \
-            FUNCTL_VERSION=v0.0.0-20261207144326-2d0704d7abb6 && \
-            FUNCTL_H1=h1:3Br8fk+fuAhzQa3N8JizwIE42/mTNDcphmXrLIji8Gs= && \
+            FUNCTL_VERSION=v0.0.0-20261215085623-d0050fc7037f && \
+            FUNCTL_H1=h1:v2Zbhu3FoRhCoNluyB0W3tgohafDVqeyGrB0I5gT9aw= && \
             curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz" -o /tmp/go.tar.gz && \
             echo "$GO_SHA  /tmp/go.tar.gz" | sha256sum -c - && \
             tar -xzf /tmp/go.tar.gz -C /usr/local && \
