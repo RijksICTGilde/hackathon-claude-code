@@ -67,11 +67,11 @@ RUN echo "apt-upgrade epoch: ${APT_UPGRADE_EPOCH}" && \
 # (opent automatisch een PR zodra er een nieuwere LTS-release is).
 # De binary linkt tegen libatomic.so.1; libatomic1 staat daarom in de apt-laag hierboven.
 # Let op: houd versie in de README tools-tabel in sync
-RUN NODE_VERSION=v26.15.0 && \
+RUN NODE_VERSION=v26.15.1 && \
     ARCH=$(dpkg --print-architecture) && \
     case "$ARCH" in \
-      amd64) NODE_ARCH=x64;   SHA=8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6 ;; \
-      arm64) NODE_ARCH=arm64; SHA=9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af ;; \
+      amd64) NODE_ARCH=x64;   SHA=382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae ;; \
+      arm64) NODE_ARCH=arm64; SHA=47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420 ;; \
       *) echo "FOUT: Node.js niet beschikbaar voor architectuur '$ARCH'" >&2; exit 1 ;; \
     esac && \
     curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" -o /tmp/node.tar.xz && \
