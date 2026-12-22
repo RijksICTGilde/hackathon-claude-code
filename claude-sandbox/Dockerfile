@@ -67,11 +67,11 @@ RUN echo "apt-upgrade epoch: ${APT_UPGRADE_EPOCH}" && \
 # (opent automatisch een PR zodra er een nieuwere LTS-release is).
 # De binary linkt tegen libatomic.so.1; libatomic1 staat daarom in de apt-laag hierboven.
 # Let op: houd versie in de README tools-tabel in sync
-RUN NODE_VERSION=v26.15.0 && \
+RUN NODE_VERSION=v26.15.1 && \
     ARCH=$(dpkg --print-architecture) && \
     case "$ARCH" in \
-      amd64) NODE_ARCH=x64;   SHA=8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6 ;; \
-      arm64) NODE_ARCH=arm64; SHA=9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af ;; \
+      amd64) NODE_ARCH=x64;   SHA=382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae ;; \
+      arm64) NODE_ARCH=arm64; SHA=47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420 ;; \
       *) echo "FOUT: Node.js niet beschikbaar voor architectuur '$ARCH'" >&2; exit 1 ;; \
     esac && \
     curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" -o /tmp/node.tar.xz && \
@@ -101,11 +101,11 @@ RUN NPM_VERSION=11.21.3 && \
 # (opent automatisch een PR zodra er een nieuwere release op dandavison/delta is).
 # Dit pakket komt met `dpkg -i` binnen, niet uit apt: de wekelijkse verversing
 # van de apt-laag kan het dus niet bewegen en laat het buiten de weging.
-RUN DELTA_VERSION=0.23.0 && \
+RUN DELTA_VERSION=0.25.0 && \
     ARCH=$(dpkg --print-architecture) && \
     case "$ARCH" in \
-      amd64) SHA=ad34d2e79d11c4f4e89e2546d206b47c8eaac99c23ce0904ad528c84ae2b40cc ;; \
-      arm64) SHA=6db982b99bbd726260944dc7b1905213eb3ceb8909e6d05447d5f4220297b82b ;; \
+      amd64) SHA=a5933a60a5eb80b9683de843cb2042e3244763e1ab06cbed2944a51e6f8a242f ;; \
+      arm64) SHA=62c4eecd3026ae44c4c70bdbd1307bff601602032e8f43475f0386dcb1450f2a ;; \
       *) echo "FOUT: git-delta niet beschikbaar voor architectuur '$ARCH'" >&2; exit 1 ;; \
     esac && \
     curl -fsSL "https://github.com/dandavison/delta/releases/download/${DELTA_VERSION}/git-delta_${DELTA_VERSION}_${ARCH}.deb" -o /tmp/git-delta.deb && \
