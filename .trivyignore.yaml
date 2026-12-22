@@ -68,6 +68,66 @@ misconfigurations:
       draait, wat een sandbox met open egress oplevert. Zie #98.
 
 vulnerabilities:
+  # De regels hieronder zitten in de officiële release-binaries van kubectl en
+  # helm (alleen bij INSTALL_FUNDAMENT=true), gescand door build-variants. Een
+  # regel geldt zolang de gepinde lijn geen release met de fix heeft. Zelf bouwen
+  # met een nieuwere Go zou de pin op de officiële binary vervangen door een
+  # eigen build. check-upstream.yml opent een PR bij een nieuwe release; haal dan
+  # de regels weg die die release oplost.
+  - id: CVE-2026-97044
+    paths:
+      - "usr/local/bin/kubectl"
+    expired_at: 2027-01-31
+    statement: x/net 0.62.0 en Go-stdlib 1.26.11 in kubectl — een extreem lange, ongeldige hostnaam kost veel CPU bij de IDNA-omzetting (DoS). De hostnaam komt uit de kubeconfig, een URL bij `-f` of een redirect; alleen het eigen kubectl-proces loopt vast. Fix in x/net 0.64.0 en Go 1.26.12, nog in geen kubectl 1.36-release.
+
+  - id: CVE-2026-97048
+    paths:
+      - "usr/local/bin/kubectl"
+    expired_at: 2027-01-31
+    statement: Go-stdlib 1.26.11 in kubectl — overmatige allocaties bij het parsen van een Content-Type- of Content-Disposition-header (DoS). Dit treft formulierverwerking in een HTTP-server en ReverseProxy; kubectl is een client en draait alleen met `kubectl proxy` een HTTP-server, lokaal in de sandbox. Fix in Go 1.26.12, nog in geen kubectl 1.36-release.
+
+  - id: CVE-2026-97049
+    paths:
+      - "usr/local/bin/kubectl"
+    expired_at: 2027-01-31
+    statement: Go-stdlib 1.26.11 in kubectl — een lange Content-Disposition-header blijft bij multipart-verwerking buiten de limieten in het geheugen (DoS). kubectl is een client en draait alleen met `kubectl proxy` een HTTP-server, lokaal in de sandbox. Fix in Go 1.26.12, nog in geen kubectl 1.36-release.
+
+  - id: CVE-2026-97053
+    paths:
+      - "usr/local/bin/kubectl"
+    expired_at: 2027-01-31
+    statement: Go-stdlib 1.26.11 in kubectl — een https://-proxy kan HTTPS-verzoeken meelezen als dezelfde client eerder onversleuteld HTTP naar hetzelfde doel stuurde. De sandbox stelt geen proxy in; het risico bestaat alleen als de gebruiker zelf een https://-proxy configureert. Fix in Go 1.26.12, nog in geen kubectl 1.36-release.
+
+  - id: CVE-2026-97044
+    paths:
+      - "usr/local/bin/helm"
+    expired_at: 2027-01-31
+    statement: x/net 0.62.0 en Go-stdlib 1.27.4 in helm — een extreem lange, ongeldige hostnaam kost veel CPU bij de IDNA-omzetting (DoS). De hostnaam komt uit de kubeconfig, een repo- of registry-URL of een redirect; alleen het eigen helm-proces loopt vast. Fix in x/net 0.64.0 en Go 1.27.5, nog in geen helm-release.
+
+  - id: CVE-2026-97048
+    paths:
+      - "usr/local/bin/helm"
+    expired_at: 2027-01-31
+    statement: Go-stdlib 1.27.4 in helm — overmatige allocaties bij het parsen van een Content-Type- of Content-Disposition-header (DoS). Dit treft formulierverwerking in een HTTP-server en ReverseProxy; helm is een client en ReverseProxy is niet gelinkt. Fix in Go 1.27.5, nog in geen helm-release.
+
+  - id: CVE-2026-97049
+    paths:
+      - "usr/local/bin/helm"
+    expired_at: 2027-01-31
+    statement: Go-stdlib 1.27.4 in helm — een lange Content-Disposition-header blijft bij multipart-verwerking buiten de limieten in het geheugen (DoS). helm is een client en verwerkt geen inkomende formulieren. Fix in Go 1.27.5, nog in geen helm-release.
+
+  - id: CVE-2026-97050
+    paths:
+      - "usr/local/bin/helm"
+    expired_at: 2027-01-31
+    statement: Go-stdlib 1.27.4 in helm — vijandige JSON laat encoding/json onevenredig veel foutwaarden aanmaken (DoS). Bereikbaar via JSON van een API-server, registry of chart die de gebruiker zelf kiest; alleen het eigen helm-proces loopt vast. Fix in Go 1.27.5, nog in geen helm-release.
+
+  - id: CVE-2026-97053
+    paths:
+      - "usr/local/bin/helm"
+    expired_at: 2027-01-31
+    statement: Go-stdlib 1.27.4 in helm — een https://-proxy kan HTTPS-verzoeken meelezen als dezelfde client eerder onversleuteld HTTP naar hetzelfde doel stuurde. De sandbox stelt geen proxy in; het risico bestaat alleen als de gebruiker zelf een https://-proxy configureert. Fix in Go 1.27.5, nog in geen helm-release.
+
   # De regels hieronder zitten in tar 7.5.22, dat npm bundelt (direct en via
   # pacote, node-gyp en libnpmdiff). De fixes staan alleen in tar 8, met een
   # nieuwe API; npm 11 en 12 zitten nog op tar 7 (npm/cli#10404). tar 8 in een
