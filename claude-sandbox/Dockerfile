@@ -478,8 +478,8 @@ RUN case "$INSTALL_FUNDAMENT" in \
               arm64) GO_SHA=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb ;; \
               *) echo "FOUT: Go niet beschikbaar voor architectuur '$ARCH'" >&2; exit 1 ;; \
             esac && \
-            FUNCTL_VERSION=v0.0.0-20261215085623-d0050fc7037f && \
-            FUNCTL_H1=h1:v2Zbhu3FoRhCoNluyB0W3tgohafDVqeyGrB0I5gT9aw= && \
+            FUNCTL_VERSION=v0.0.0-20261223133806-dcd93fd8a775 && \
+            FUNCTL_H1=h1:pOMA2talQa3dawAg4O5y3L6Vwn/4sHcJf5LlSAsSH+4= && \
             curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz" -o /tmp/go.tar.gz && \
             echo "$GO_SHA  /tmp/go.tar.gz" | sha256sum -c - && \
             tar -xzf /tmp/go.tar.gz -C /usr/local && \
